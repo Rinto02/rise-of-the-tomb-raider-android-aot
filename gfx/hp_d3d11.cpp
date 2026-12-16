@@ -914,7 +914,7 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
      * 2026-12-13 23:49 black-screen log. Sparse (1/100/1000, then ~1/min
      * at 60 fps), so no gameplay cost. */
     { static uint64_t fp0 = 0; if (!fp0) fp0 = mono_ns();
-      if (n == 1 || n == 100 || n == 1000 || n % 3600 == 0)
+      if (n == 1 || n == 10 || n == 50 || n == 100 || n == 1000 || n % 3600 == 0)
           w64_log_always("[gfx-proof] %lu presents at +%.1fs since first Present", n, (mono_ns() - fp0) / 1e9); }
     static struct timespec t0;
     if (n % 300 == 1) {

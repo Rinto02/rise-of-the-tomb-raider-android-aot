@@ -935,7 +935,10 @@ static void dump_threads(const char *why, unsigned long presents, uint64_t stall
     pthread_mutex_lock(&g_io_mu);
     snprintf(io, sizeof io, "%s", g_last_io); io_ns = g_last_io_ns;
     pthread_mutex_unlock(&g_io_mu);
-    w64_log_error("[freeze] %s: presents=%lu unchanged %llus, %d threads, last IO %llus ago: %s",
+    /* stall-watch-v1: dump lines are bounded and stall-only, so they use
+     * w64_log_always -- w64_log_error is gated off in release builds and
+     * the exported log would contain no thread state at all (issue #1). */
+    w64_log_always("[freeze] %s: presents=%lu unchanged %llus, %d threads, last IO %llus ago: %s",
                   why, presents, (unsigned long long)stalled_s, g_live_threads,
                   (unsigned long long)(io_ns ? (w64_now_ns() - io_ns) / 1000000000ull : 0), io);
     /* Snapshot under lock, log after: logging flushes, and g_slot_mu blocks
@@ -961,7 +964,7 @@ static void dump_threads(const char *why, unsigned long presents, uint64_t stall
                 t->slot >= 0 ? (g_slots[t->slot].name ? g_slots[t->slot].name : "?") : "-", buf);
     }
     pthread_mutex_unlock(&g_slot_mu);
-    for (int i = 0; i < nl; i++) w64_log_error("%s", lines[i]);
+    for (int i = 0; i < nl; i++) w64_log_always("%s", lines[i]);
     w64_sync_dump();
 }
 
@@ -1003,13 +1006,19 @@ static void hle_top_report(int log_it)
  * dump when the present count has not moved for 5 s (boot or in game),
  * then again every 15 s while still stalled, and log recovery. Idle cost
  * is one atomic read per second. */
+/* stall-watch-v1: armed by default in release (10 s without a Present),
+ * but sparse: no periodic [load]/[hle-top] lines and at most 3 dumps per
+ * stall episode, so a healthy session logs nothing and a frozen one names
+ * its wait in the exported log. Explicit W64_WATCH=<s> keeps the old
+ * verbose behaviour; W64_WATCH=0 disables. Idle cost: 1 atomic read/s. */
+static int g_watch_sparse;
 static void *watchdog(void *arg)
 {
     uint64_t threshold_s = (uint64_t)(intptr_t)arg;
     if (!threshold_s) threshold_s = 5;
     unsigned long last = 0;
     uint64_t since = w64_now_ns(), last_dump = 0;
-    int stalled = 0; uint64_t t0 = w64_now_ns(), last_load = 0;
+    int stalled = 0, dumps = 0; uint64_t t0 = w64_now_ns(), last_load = 0;
     unsigned long long last_nullwaits = 0;
     for (;;) {
         sleep(1);
@@ -1019,10 +1028,10 @@ static void *watchdog(void *arg)
             /* Present is parked in the WSI gate by design: no [load] lines,
              * no freeze dumps, and rebase the timers so resume does not
              * instantly dump a "stall" that was just the user leaving. */
-            last = now_p; since = now; last_dump = 0; stalled = 0; last_load = now;
+            last = now_p; since = now; last_dump = 0; stalled = 0; dumps = 0; last_load = now;
             continue;
         }
-        if (now - last_load >= 10ull * 1000000000ull) { /* sparse loading timeline */
+        if (!g_watch_sparse && now - last_load >= 10ull * 1000000000ull) { /* sparse loading timeline */
             last_load = now;
             unsigned long long rd, mb, dat, ab; w64_io_stats(&rd, &mb, &dat, &ab);
             unsigned long long ex, miss, ciok, cird, svrd, rdms;
@@ -1047,13 +1056,16 @@ static void *watchdog(void *arg)
             }
         }
         if (now_p != last) {
-            if (stalled) w64_log_error("[freeze] recovered: presents %lu -> %lu", last, now_p);
-            last = now_p; since = now; stalled = 0; last_dump = 0;
+            if (stalled) w64_log_always("[freeze] recovered: presents %lu -> %lu", last, now_p);
+            last = now_p; since = now; stalled = 0; dumps = 0; last_dump = 0;
             continue;
         }
         uint64_t still_s = (now - since) / 1000000000ull;
-        if (still_s >= threshold_s && (!last_dump || now - last_dump >= 15ull * 1000000000ull)) {
-            stalled = 1; last_dump = now;
+        /* Before the first Present, slow boot loading is normal: allow 30 s.
+         * After presents have started, 10 s of none is a stall (issue #1). */
+        uint64_t eff_s = now_p ? threshold_s : (threshold_s > 30 ? threshold_s : 30);
+        if (still_s >= eff_s && dumps < 3 && (!last_dump || now - last_dump >= 15ull * 1000000000ull)) {
+            stalled = 1; last_dump = now; dumps++;
             { void w64_live_dump(void); if (getenv("W64_ALLOCLOG")) w64_live_dump(); }
             dump_threads(now_p ? "FROZEN in game" : "stuck boot, 0 presents", now_p, still_s);
         }
@@ -1137,10 +1149,13 @@ int w64_run_entry(void)
 {
     if (getenv("W64_PROF")) { pthread_t th; pthread_create(&th, NULL, profiler, NULL); }
     { const char *w = getenv("W64_WATCH");
-      int secs = w ? atoi(w) : 0; /* loggers-off-v1: watchdog opt-in W64_WATCH=<s> */ /* 0 disables; dump after 5 s without a Present,
-                                     boot or in game (see watchdog above). */
+      /* stall-watch-v1: default ON sparse (10 s); W64_WATCH=<s> verbose, =0 off.
+       * Issue #1 (Adreno 660 black screen, 0 FPS) exported no thread state
+       * because the watchdog was opt-in and its dump was logger-gated. */
+      int secs = w ? atoi(w) : 10;
+      g_watch_sparse = w == NULL;
       if (secs > 0) { pthread_t th; int e = pthread_create(&th, NULL, watchdog, (void *)(intptr_t)secs);
-                      w64_log_error("[watch] boot+freeze watchdog armed (dump at %ds without Present) (pthread_create=%d)", secs, e); } }
+                      w64_log_always("[watch] stall-watch-v1 armed sparse=%d (dump at %ds without Present, max 3/episode) (pthread_create=%d)", g_watch_sparse, secs, e); } }
     w64_log_error("[cpu] cpu-perf-v3 fast-hle=time+critsec+srw-try/release+memcpy/memset/memcmp/strchr+sinf/cosf/tanf/floorf/ceilf/sqrtf/expf/logf/powf/atan2f/fmodf/fabs hle-sample=1/32 batched-counters=1 (graphics untouched, TSO mode unchanged)");
     CPU *c = calloc(1, sizeof(CPU));
     w64_thread_attach(c);

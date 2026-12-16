@@ -1536,9 +1536,9 @@ static const char *wobj_kind_name(int k)
 { return k == H_EVENT ? "event" : k == H_SEM ? "sem" : k == H_MUTEX ? "mutex" : k == H_THREAD ? "thread" : "?"; }
 static void wobj_diag_line(const char *tag, uint64_t h, wobj_t *o, uint64_t now)
 {
-    if (!o) { w64_log_error("[sync] %s h=%#llx (unresolved)", tag, (unsigned long long)h); return; }
+    if (!o) { w64_log_always("[sync] %s h=%#llx (unresolved)", tag, (unsigned long long)h); return; }
     uint64_t ln = atomic_load_explicit(&o->last_op_ns, memory_order_relaxed);
-    w64_log_error("[sync] %s h=%#llx id=%llu %s count=%d max=%d signaled=%d manual=%d waiters=%u multi=%u "
+    w64_log_always("[sync] %s h=%#llx id=%llu %s count=%d max=%d signaled=%d manual=%d waiters=%u multi=%u "
         "owner=%#llx rec=%d exited=%d created=%#llx/tid%#llx lastop=%u add=%d from=%#llx tid=%#llx %llums-ago ops=%llu",
         tag, (unsigned long long)h, (unsigned long long)o->diag_id, wobj_kind_name(o->kind),
         atomic_load_explicit(&o->count, memory_order_relaxed), o->max,
@@ -1559,11 +1559,11 @@ void w64_sync_dump(void)
     uint64_t now = w64_now_ns();
     int locked = pthread_mutex_trylock(&g_multi_mu) != 0;
     if (!locked) pthread_mutex_unlock(&g_multi_mu);
-    w64_log_error("[sync] hang-v2 multi_mu=%s (lastop 1=ReleaseSem 2=Set 3=Reset 4=Pulse)", locked ? "LOCKED" : "free");
+    w64_log_always("[sync] hang-v2 multi_mu=%s (lastop 1=ReleaseSem 2=Set 3=Reset 4=Pulse)", locked ? "LOCKED" : "free");
     for (int i = 0; i < 256; i++) {
         wait_diag_t *d = &g_wait_diag[i];
         if (!atomic_load_explicit(&d->active, memory_order_acquire)) continue;
-        w64_log_error("[sync] wait tid=%#llx caller=%#llx n=%d all=%d ms=%s%u age=%llus",
+        w64_log_always("[sync] wait tid=%#llx caller=%#llx n=%d all=%d ms=%s%u age=%llus",
             (unsigned long long)d->tid, (unsigned long long)d->caller, d->n, d->all,
             d->ms == INFINITE_ ? "INFINITE/" : "", d->ms,
             (unsigned long long)((now - d->start_ns) / 1000000000ull));
