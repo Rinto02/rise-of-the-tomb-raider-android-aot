@@ -60,7 +60,11 @@ template <class T, class M> int vidx(M T::*pm) {
 struct Slot { int idx, kind; };
 
 // Is `self` (exactly) an object of interface T, and fn its method at one of the slots?
-template <class T> int probe(void* self, uint64_t fn, const Slot* slots, int n) {
+// inflight-v1: on a match also report the interface label, slot index and
+// vtable, so the freeze watchdog can name a blocked call (interface +
+// slot) instead of a bare host address. First call per method only.
+template <class T> int probe(void* self, uint64_t fn, const Slot* slots, int n,
+                             const char* label, const char** iface, int* idx, uint64_t* vtout) {
     IUnknown* u = static_cast<IUnknown*>(self);
     void** vt0 = *reinterpret_cast<void***>(self);
     int cand = 0;       // only ask the object (QueryInterface) when fn sits in one of the slots
@@ -82,7 +86,10 @@ template <class T> int probe(void* self, uint64_t fn, const Slot* slots, int n) 
     for (int i = 0; i < n; i++)
         if (slots[i].idx >= 0 &&
             w64_native_image(reinterpret_cast<uint64_t>(vt + slots[i].idx)) &&
-            reinterpret_cast<uint64_t>(vt[slots[i].idx]) == fn) return slots[i].kind;
+            reinterpret_cast<uint64_t>(vt[slots[i].idx]) == fn) {
+            *iface = label; *idx = slots[i].idx; *vtout = reinterpret_cast<uint64_t>(vt);
+            return slots[i].kind;
+        }
     return 0;
 }
 
@@ -415,7 +422,9 @@ extern "C" uint64_t hp_native_trace(int kind, uint64_t fn, const uint64_t* a) {
     return call();
 }
 
-extern "C" int hp_native_classify(void* self, uint64_t fn) {
+extern "C" int hp_native_classify(void* self, uint64_t fn, const char** iface, int* idx, uint64_t* vt) {
+    /* inflight-v1 out-params: label/slot/vtable for the freeze dump. */
+    *iface = nullptr; *idx = -1; *vt = *reinterpret_cast<uint64_t*>(self);
     static const Slot ctx[] = {
         { vidx(&ID3D11DeviceContext::ClearDepthStencilView), NK_CLEAR_DSV },
         { vidx(&ID3D11DeviceContext::SetResourceMinLOD), NK_SET_MINLOD },
@@ -450,13 +459,13 @@ extern "C" int hp_native_classify(void* self, uint64_t fn) {
                 output[0].idx, output[1].idx);
     }
     int k;
-    if ((k = probe<ID3D11DeviceContext>(self, fn, ctx, 3))) return k;
+    if ((k = probe<ID3D11DeviceContext>(self, fn, ctx, 3, "ID3D11DeviceContext", iface, idx, vt))) return k;
     if (getenv("HP_TEXLOG") || getenv("HP_RESLOG")) {
         static const Slot dev[] = {
             { vidx(&ID3D11Device::CreateTexture2D), NK_TEX2D }, { vidx(&ID3D11Device::CreateTexture1D), NK_TEX1D },
             { vidx(&ID3D11Device::CreateTexture3D), NK_TEX3D }, { vidx(&ID3D11Device::CreateBuffer), NK_BUF },
         };
-        if ((k = probe<ID3D11Device>(self, fn, dev, 4))) return k;
+        if ((k = probe<ID3D11Device>(self, fn, dev, 4, "ID3D11Device", iface, idx, vt))) return k;
     }
     if (trace_on()) {
         static const Slot tr[] = {
@@ -468,17 +477,17 @@ extern "C" int hp_native_classify(void* self, uint64_t fn) {
             { vidx(&ID3D11DeviceContext::DrawIndexedInstanced), NK_TR_DII },
             { vidx(&ID3D11DeviceContext::DrawInstanced), NK_TR_DIN },
         };
-        if ((k = probe<ID3D11DeviceContext1>(self, fn, tr, 7))) return k;
+        if ((k = probe<ID3D11DeviceContext1>(self, fn, tr, 7, "ID3D11DeviceContext1", iface, idx, vt))) return k;
     }
-    if ((k = probe<IDXGIAdapter4>(self, fn, adapter, 5))) return k;
-    if ((k = probe<IDXGIAdapter1>(self, fn, adapter, 3))) return k;
-    if ((k = probe<IDXGIOutput6>(self, fn, output, 2))) return k;
-    if ((k = probe<IDXGIOutput>(self, fn, output, 1))) return k;
-    if ((k = probe<IDXGISwapChain1>(self, fn, swap, 3))) return k;
-    if ((k = probe<IDXGISwapChain>(self, fn, swap, 3))) return k;
-    if ((k = probe<IDXGIFactory2>(self, fn, factory, 4))) return k;
-    if ((k = probe<IDXGIFactory1>(self, fn, factory, 4))) return k;
-    if ((k = probe<IDXGIFactory>(self, fn, factory, 3))) return k;
+    if ((k = probe<IDXGIAdapter4>(self, fn, adapter, 5, "IDXGIAdapter4", iface, idx, vt))) return k;
+    if ((k = probe<IDXGIAdapter1>(self, fn, adapter, 3, "IDXGIAdapter1", iface, idx, vt))) return k;
+    if ((k = probe<IDXGIOutput6>(self, fn, output, 2, "IDXGIOutput6", iface, idx, vt))) return k;
+    if ((k = probe<IDXGIOutput>(self, fn, output, 1, "IDXGIOutput", iface, idx, vt))) return k;
+    if ((k = probe<IDXGISwapChain1>(self, fn, swap, 3, "IDXGISwapChain1", iface, idx, vt))) return k;
+    if ((k = probe<IDXGISwapChain>(self, fn, swap, 3, "IDXGISwapChain", iface, idx, vt))) return k;
+    if ((k = probe<IDXGIFactory2>(self, fn, factory, 4, "IDXGIFactory2", iface, idx, vt))) return k;
+    if ((k = probe<IDXGIFactory1>(self, fn, factory, 4, "IDXGIFactory1", iface, idx, vt))) return k;
+    if ((k = probe<IDXGIFactory>(self, fn, factory, 3, "IDXGIFactory", iface, idx, vt))) return k;
     // Fast register-only dispatch for hot ID3D11DeviceContext1 methods (avoids 10 guest stack reads/call)
     static const Slot ctx_fast[] = {
         { vidx(&ID3D11DeviceContext::VSSetConstantBuffers), NK_REG4 },
@@ -555,7 +564,24 @@ extern "C" int hp_native_classify(void* self, uint64_t fn) {
         { vidx(&ID3D11DeviceContext::ResolveSubresource), NK_REG8 },
         { vidx(&ID3D11DeviceContext1::ClearView), NK_REG8 },
     };
-    if ((k = probe<ID3D11DeviceContext1>(self, fn, ctx_fast, (int)(sizeof ctx_fast / sizeof ctx_fast[0])))) return k;
+    if ((k = probe<ID3D11DeviceContext1>(self, fn, ctx_fast, (int)(sizeof ctx_fast / sizeof ctx_fast[0]), "ID3D11DeviceContext1", iface, idx, vt))) return k;
+    /* inflight-v1 generic fallback: most methods (device creation calls,
+     * resource/view/query objects, IUnknown) match no probe above, and a
+     * stall inside one is exactly what the freeze dump must name. No
+     * interface label is claimed (iface stays NULL), but the slot this fn
+     * occupies in the object's own vtable plus the vtable address identify
+     * it offline. Bounded at 192 slots (the largest D3D11/DXGI vtable here
+     * is well under that), every slot address checked against the
+     * registered host images before it is read, stopping where the image
+     * ends -- a small vtable at a segment end is never read past. First
+     * call per method only, so the scan costs nothing in gameplay. */
+    {
+        void** v = *reinterpret_cast<void***>(self);
+        for (int i = 0; i < 192; i++) {
+            if (!w64_native_image(reinterpret_cast<uint64_t>(v + i))) break;
+            if (reinterpret_cast<uint64_t>(v[i]) == fn) { *idx = i; break; }
+        }
+    }
     return NK_GENERIC;
 }
 

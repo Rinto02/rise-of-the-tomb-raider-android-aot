@@ -349,8 +349,15 @@ const char *w64_hostfn_name(uint64_t va)
 }
 
 static __thread uint64_t t_cur_slot;
-/* thread registry for the watchdog (W64_WATCH=<seconds>) */
-typedef struct { CPU *c; uint8_t *teb; volatile int64_t slot; uint64_t tid; volatile int suspend, parked; } treg_t;
+/* thread registry for the watchdog (W64_WATCH=<seconds>)
+ * inflight-v1: the per-thread in-flight record lives here (not in TLS) so
+ * the watchdog can read another thread's copy; 128-byte aligned so the
+ * hot COM path's stores never false-share a cacheline with a neighbour
+ * thread's registry entry. slot keeps its exact old meaning (generic
+ * dispatch + SuspendThread protocol) and is not touched by the record. */
+typedef struct { CPU *c; uint8_t *teb; volatile int64_t slot; uint64_t tid; volatile int suspend, parked;
+                 w64_inflight_t inf __attribute__((aligned(128))); } treg_t;
+__thread w64_inflight_t *w64_inflight;
 static treg_t g_threads[256];
 static int g_nthreads, g_live_threads;
 static __thread treg_t *t_reg;
@@ -545,7 +552,7 @@ static inline void hle_count(uint64_t i)
  * active SeCpu (w64_jit_sync_fault), and t_cur_slot below names the
  * import. r: 0=rax 1=rcx 2=rdx 4=rsp 8=r8. */
 uint64_t w64_qpc(void);                       /* k32_sync.c */
-void w64_cs_enter_guest(uint64_t cs);
+void w64_cs_enter_guest(uint64_t cs, uint64_t rsp);   /* rsp: inflight-v1, contended waits only */
 void w64_cs_leave_guest(uint64_t cs);
 int w64_cs_tryenter_guest(uint64_t cs);
 int w64_srw_try_x_guest(uint64_t p);
@@ -566,7 +573,7 @@ int w64_hle_call_fast_r(uint64_t *r, uint8_t (*xmm)[16], uint64_t target)
     case HF_QPF:     if (r[1]) wr64(r[1], 10000000ull); r[0] = 1; break;
     case HF_TICK:    r[0] = (uint32_t)(w64_now_ns() / 1000000ull); break;
     case HF_TICK64:  r[0] = w64_now_ns() / 1000000ull; break;
-    case HF_CS_ENTER: w64_cs_enter_guest(r[1]); break;   /* RETV: rax kept */
+    case HF_CS_ENTER: w64_cs_enter_guest(r[1], r[4]); break;   /* RETV: rax kept */
     case HF_CS_LEAVE: w64_cs_leave_guest(r[1]); break;
     case HF_CS_TRY:  r[0] = (uint64_t)w64_cs_tryenter_guest(r[1]); break;
     case HF_SRW_TRY_X:     r[0] = (uint64_t)w64_srw_try_x_guest(r[1]); break;
@@ -754,7 +761,9 @@ void w64_thread_attach(CPU *c)
     t_reg = NULL;
     for (int i = 0; i < g_nthreads && !t_reg; i++) if (!g_threads[i].c) t_reg = &g_threads[i];   /* entry of an exited thread */
     if (!t_reg && g_nthreads < 256) t_reg = &g_threads[g_nthreads++];
-    if (t_reg) { t_reg->c = c; t_reg->teb = teb; t_reg->slot = -1; t_reg->tid = tid; }
+    if (t_reg) { t_reg->c = c; t_reg->teb = teb; t_reg->slot = -1; t_reg->tid = tid;
+                 t_reg->inf.fn = t_reg->inf.rsp = t_reg->inf.seq = t_reg->inf.cs = 0; }
+    w64_inflight = t_reg ? &t_reg->inf : NULL;   /* inflight-v1; NULL only past 256 threads */
     g_live_threads++;
     pthread_mutex_unlock(&g_slot_mu);
 }
@@ -777,8 +786,10 @@ void w64_thread_detach(void)
     CPU *c = t_cpu;
     uint8_t *teb = w64_teb;
     if (!c || !teb) return;
+    w64_inflight = NULL;   /* inflight-v1: stop recording before the entry can be reused */
     pthread_mutex_lock(&g_slot_mu);
-    if (t_reg) { t_reg->c = NULL; t_reg->teb = NULL; t_reg->slot = -1; t_reg->tid = 0; }
+    if (t_reg) { t_reg->c = NULL; t_reg->teb = NULL; t_reg->slot = -1; t_reg->tid = 0;
+                 t_reg->inf.fn = t_reg->inf.rsp = t_reg->inf.seq = t_reg->inf.cs = 0; }
     g_live_threads--;
     pthread_mutex_unlock(&g_slot_mu);
     t_reg = NULL;
@@ -943,7 +954,7 @@ static void dump_threads(const char *why, unsigned long presents, uint64_t stall
                   (unsigned long long)(io_ns ? (w64_now_ns() - io_ns) / 1000000000ull : 0), io);
     /* Snapshot under lock, log after: logging flushes, and g_slot_mu blocks
      * guest thread attach/detach during legit loading. */
-    static char lines[256][640]; int nl = 0;
+    static char lines[256][896]; int nl = 0;
     pthread_mutex_lock(&g_slot_mu);
     for (int i = 0; i < g_nthreads && nl < 256; i++) {
         treg_t *t = &g_threads[i];
@@ -952,16 +963,36 @@ static void dump_threads(const char *why, unsigned long presents, uint64_t stall
         char buf[512];
         size_t o = 0;
         uint64_t base = rd64((uint64_t)(uintptr_t)t->teb + TEB_STACK_BASE);
+        uint64_t limit = rd64((uint64_t)(uintptr_t)t->teb + TEB_STACK_LIMIT);
+        /* inflight-v1: the fast COM/CS paths run on the AOT register file,
+         * so c->rsp/c->rip can be stale exactly when a thread is blocked in
+         * one of them (CI55: the waited-on thread was unnamed, dumps
+         * identical). The recorded rsp is the guest stack at the blocked
+         * call; scan from it when it is a valid TEB stack address, else
+         * keep the old c->rsp scan -- now limit-checked too, so a stale
+         * rsp below the stack cannot fault the watchdog. seq is always
+         * printed: unchanged across dumps = blocked in one call, moved =
+         * looping through calls. Describers are lock-free, so calling
+         * them under g_slot_mu cannot deadlock on a stalled thread. */
+        uint64_t inf_fn = t->inf.fn, inf_rsp = t->inf.rsp, inf_seq = t->inf.seq, inf_cs = t->inf.cs;
+        uint64_t sp = (inf_rsp >= limit && inf_rsp < base && base - inf_rsp >= 8 && !(inf_rsp & 7)) ? inf_rsp : c->rsp;
         int n = 0;
-        for (uint64_t pp = c->rsp; pp + 8 <= base && n < 8 && pp < c->rsp + 0x4000; pp += 8) {
-            uint64_t v = rd64(pp);
-            if (w64_module_by_va(v) && v > w64_module_by_va(v)->base + 0x1000) {
-                o += (size_t)snprintf(buf + o, sizeof buf - o, " %llx", (unsigned long long)v); n++;
+        if (sp >= limit && sp < base)
+            for (uint64_t pp = sp; pp + 8 <= base && n < 8 && pp < sp + 0x4000; pp += 8) {
+                uint64_t v = rd64(pp);
+                if (w64_module_by_va(v) && v > w64_module_by_va(v)->base + 0x1000) {
+                    o += (size_t)snprintf(buf + o, sizeof buf - o, " %llx", (unsigned long long)v); n++;
+                }
             }
-        }
         buf[o] = 0;
-        snprintf(lines[nl++], 640, "[freeze] tid %#llx rip %#llx in %s |%s", (unsigned long long)t->tid, (unsigned long long)c->rip,
-                t->slot >= 0 ? (g_slots[t->slot].name ? g_slots[t->slot].name : "?") : "-", buf);
+        char inf[384] = "";
+        if (inf_fn) { char d[192]; w64_native_describe(inf_fn, d, sizeof d);
+                      snprintf(inf + strlen(inf), sizeof inf - strlen(inf), " %s", d); }
+        if (inf_cs) { char d[160]; w64_cs_describe(inf_cs, d, sizeof d);
+                      snprintf(inf + strlen(inf), sizeof inf - strlen(inf), " %s", d); }
+        snprintf(lines[nl++], 896, "[freeze] tid %#llx rip %#llx in %s seq=%llu%s |%s", (unsigned long long)t->tid, (unsigned long long)c->rip,
+                t->slot >= 0 ? (g_slots[t->slot].name ? g_slots[t->slot].name : "?") : "-",
+                (unsigned long long)inf_seq, inf, buf);
     }
     pthread_mutex_unlock(&g_slot_mu);
     for (int i = 0; i < nl; i++) w64_log_always("%s", lines[i]);
@@ -1155,7 +1186,7 @@ int w64_run_entry(void)
       int secs = w ? atoi(w) : 10;
       g_watch_sparse = w == NULL;
       if (secs > 0) { pthread_t th; int e = pthread_create(&th, NULL, watchdog, (void *)(intptr_t)secs);
-                      w64_log_always("[watch] stall-watch-v1 armed sparse=%d (dump at %ds without Present, max 3/episode) (pthread_create=%d)", g_watch_sparse, secs, e); } }
+                      w64_log_always("[watch] stall-watch-v1 armed sparse=%d (dump at %ds without Present, max 3/episode) (pthread_create=%d) inflight-v1=com-fn+seq+cs-contended", g_watch_sparse, secs, e); } }
     w64_log_error("[cpu] cpu-perf-v3 fast-hle=time+critsec+srw-try/release+memcpy/memset/memcmp/strchr+sinf/cosf/tanf/floorf/ceilf/sqrtf/expf/logf/powf/atan2f/fmodf/fabs hle-sample=1/32 batched-counters=1 (graphics untouched, TSO mode unchanged)");
     CPU *c = calloc(1, sizeof(CPU));
     w64_thread_attach(c);

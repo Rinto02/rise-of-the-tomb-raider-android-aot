@@ -246,6 +246,18 @@ jobs:
           grep -m1 -F 'stall-watch-v1 armed sparse=%d' /tmp/libmain.strings
           grep -m1 -F 'stall-watch-v1 armed sparse=%d' /tmp/libmain19.strings
           grep -m1 -F '[freeze] %s: presents=%lu unchanged' /tmp/libmain19.strings
+          # inflight-v1 (issue #1): fast COM + contended critical sections
+          # are named in the freeze dump in BOTH game libraries.
+          for s in /tmp/libmain.strings /tmp/libmain19.strings; do
+            grep -m1 -F 'inflight-v1=com-fn+seq+cs-contended' "$s"
+            grep -m1 -F 'COM %s[%d] kind=%d fn=%#llx vt=%#llx' "$s"
+            grep -m1 -F 'CS-wait cs=%#llx owner=%#llx state=%u rec=%u' "$s"
+            grep -m1 -F '[freeze] tid %#llx rip %#llx in %s seq=%llu%s |%s' "$s"
+          done
+          # a6xx-conservative-v1 is libmain19 ONLY (modern backend and
+          # 7xx/8xx settings untouched), so it must be absent from libmain.
+          grep -m1 -F '[gfx-proof] a6xx-conservative-v1 robust=on tbdr=0 rp-opt=0 implicit-flush=1 eds=0 gpu=%s' /tmp/libmain19.strings
+          ! grep -q -F 'a6xx-conservative-v1' /tmp/libmain.strings
           grep -m1 -F 'ROTTR_BUNDLED_VK_DIR' /tmp/dex.strings
           grep -m1 -F '[gfx] gfx-real-v1 preset=' /tmp/libmain.strings
           grep -m1 -F '[gfx] gfx-real-v1 preset=' /tmp/libmain19.strings

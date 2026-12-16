@@ -18,7 +18,7 @@
 #include <link.h>
 #include <pthread.h>
 
-int hp_native_classify(void *self, uint64_t fn);                       /* gfx/hp_d3d11.cpp */
+int hp_native_classify(void *self, uint64_t fn, const char **iface, int *idx, uint64_t *vt); /* gfx/hp_d3d11.cpp */
 int32_t hp_native_desc_call(int kind, void *self, uint64_t fn, void *out);
 uint64_t hp_native_trace(int kind, uint64_t fn, const uint64_t *a);
 int32_t hp_native_present(int kind, void *self, uint64_t fn, uint32_t sync, uint32_t flags, const void *params);
@@ -140,9 +140,15 @@ int w64_native_image(uint64_t va)
     return w64_ranges_image(g_ranges, g_nranges, va);
 }
 
-/* ---- method address -> kind, filled on first call ---- */
+/* ---- method address -> kind, filled on first call ----
+ * inflight-v1: the entry also keeps what classification learned about the
+ * method (interface label or NULL, vtable, slot index), written BEFORE the
+ * release-store of key, so the freeze watchdog can name a blocked COM call
+ * lock-free (w64_native_describe) from the fn alone. Keyed by method
+ * address like the kind always was: a function shared between interfaces
+ * keeps its first-seen label. */
 #define KBITS 14
-static struct { uint64_t key; int kind; } g_kinds[1 << KBITS];
+static struct { uint64_t key; const char *iface; uint64_t vt; int kind, idx; } g_kinds[1 << KBITS];
 static pthread_mutex_t g_kmu = PTHREAD_MUTEX_INITIALIZER;
 static __thread struct { uint64_t fn; int kind; } t_kcache[512]; /* 64 collided among ~74 hot COM methods */
 unsigned long long g_perf_com_fast, g_perf_com_generic;
@@ -169,16 +175,21 @@ static int kind_of(CPU *c, uint64_t fn)
     }
     /* first call of this method: `this` is the object it is called on */
     int kind = NK_GENERIC;
+    const char *iface = NULL; int idx = -1; uint64_t vt = 0;
     void *self = (void *)(uintptr_t)c->rcx;
-    if (self && c->rcx > 0x10000 && w64_native_image(rd64(c->rcx))) kind = hp_native_classify(self, fn);
+    if (self && c->rcx > 0x10000 && w64_native_image(rd64(c->rcx)))
+        kind = hp_native_classify(self, fn, &iface, &idx, &vt);
     if (kind <= 0) kind = NK_GENERIC;
     pthread_mutex_lock(&g_kmu);
     h = (uint32_t)((fn * 0x9E3779B97F4A7C15ull) >> (64 - KBITS));
     for (uint32_t k = 0; k < (1u << KBITS); k++, h = (h + 1) & ((1u << KBITS) - 1)) {
         if (g_kinds[h].key == fn) break;
         if (!g_kinds[h].key) {
+            g_kinds[h].iface = iface;
+            g_kinds[h].vt = vt;
             g_kinds[h].kind = kind;
-            __atomic_store_n(&g_kinds[h].key, fn, __ATOMIC_RELEASE);
+            g_kinds[h].idx = idx;
+            __atomic_store_n(&g_kinds[h].key, fn, __ATOMIC_RELEASE);   /* meta first, key publishes it */
             break;
         }
     }
@@ -186,6 +197,25 @@ static int kind_of(CPU *c, uint64_t fn)
     t_kcache[ci].fn = fn; t_kcache[ci].kind = kind;
     if (kind != NK_GENERIC && w64_trace) w64_log("[native] %#llx kind %d", (unsigned long long)fn, kind);
     return kind;
+}
+
+/* inflight-v1, watchdog side: name a blocked COM method from its fn alone.
+ * Lock-free probe of the same hash (never g_kmu -- a stalled thread could
+ * be the one holding it); the acquire load of key pairs with the
+ * release-store that published the metadata. A fn with no entry is a first
+ * call still inside classification, or a method classification never saw:
+ * printed as ?[-1] kind=0 rather than guessed. */
+void w64_native_describe(uint64_t fn, char *out, size_t cap)
+{
+    const char *iface = NULL; int idx = -1, kind = 0; uint64_t vt = 0;
+    uint32_t h = (uint32_t)((fn * 0x9E3779B97F4A7C15ull) >> (64 - KBITS));
+    for (uint32_t k = 0; k < (1u << KBITS); k++, h = (h + 1) & ((1u << KBITS) - 1)) {
+        uint64_t key = __atomic_load_n(&g_kinds[h].key, __ATOMIC_ACQUIRE);
+        if (key == fn) { iface = g_kinds[h].iface; idx = g_kinds[h].idx; kind = g_kinds[h].kind; vt = g_kinds[h].vt; break; }
+        if (!key) break;
+    }
+    snprintf(out, cap, "COM %s[%d] kind=%d fn=%#llx vt=%#llx",
+             iface ? iface : "?", idx, kind, (unsigned long long)fn, (unsigned long long)vt);
 }
 
 typedef uint64_t (*ncall4_t)(uint64_t, uint64_t, uint64_t, uint64_t);
@@ -216,24 +246,31 @@ int w64_native_call_fast_r(uint64_t *r, uint64_t fn)
             if (!key) return 0; /* first call of this method: classify on full path */
         }
     }
+    /* inflight-v1: record ONLY the calls this path actually executes
+     * (REG4/REG8), a few volatile stores each, no clock. Anything else
+     * falls through unrecorded and is recorded by the generic wrapper. */
     if (__builtin_expect(kind == NK_REG4, 1)) {
         com_fast_count();
+        w64_inflight_save_t sv = w64_inflight_enter(fn, r[4]);
         r[0] = ((ncall4_t)(uintptr_t)fn)(r[1], r[2], r[8], r[9]);
+        w64_inflight_leave(sv);
         r[4] += 8;
         return 1;
     }
     if (__builtin_expect(kind == NK_REG8, 0)) {
         com_fast_count();
         uint64_t sp = r[4];
+        w64_inflight_save_t sv = w64_inflight_enter(fn, sp);
         r[0] = ((ncall8_t)(uintptr_t)fn)(r[1], r[2], r[8], r[9],
                                          rd64(sp + 0x28), rd64(sp + 0x30), rd64(sp + 0x38), rd64(sp + 0x40));
+        w64_inflight_leave(sv);
         r[4] += 8;
         return 1;
     }
     return 0;
 }
 
-void w64_native_call(CPU *c, uint64_t fn)
+static void w64_native_call_inner(CPU *c, uint64_t fn)
 {
     __atomic_fetch_add(&g_perf_com_generic, 1, __ATOMIC_RELAXED);
     int kind = kind_of(c, fn);
@@ -320,6 +357,16 @@ void w64_native_call(CPU *c, uint64_t fn)
         break;
     }
     c->rsp += 8;
+}
+
+/* inflight-v1: record before kind_of(), so even a first call blocked
+ * inside classification (QueryInterface on a wedged object) or in the
+ * method itself is named by the freeze dump, not just "COM method". */
+void w64_native_call(CPU *c, uint64_t fn)
+{
+    w64_inflight_save_t sv = w64_inflight_enter(fn, c->rsp);
+    w64_native_call_inner(c, fn);
+    w64_inflight_leave(sv);
 }
 
 /* ---- d3d11.dll / dxgi.dll ---- */

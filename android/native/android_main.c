@@ -730,6 +730,53 @@ static void mkdirs(const char *path)
     mkdir(buf, 0777);
 }
 
+#ifdef ROTTR_DXVK19
+/* a6xx-conservative-v1 (issue #1, Adreno 660 black screen, libmain19
+ * ONLY -- the modern backend and every 7xx/8xx phone keep today's exact
+ * settings). CI55 evidence: bundled Turnip loads, device/swapchain/first
+ * frames succeed, then the game stalls with CPU/GPU near idle waiting on
+ * one unnamed thread. Cause is unproven; what IS proven in
+ * gfx/dxvk/prepare.py is that the 1.9 backend runs this phone on defaults
+ * tuned on a much newer Adreno, none of them upstream DXVK behaviour:
+ *   HP_DXVK_NO_ROBUST    unset = robustBuffer/ImageAccess OFF on Android
+ *                        ("0" is the value that re-enables the bounds
+ *                        checks: hpNoRobust = empty || != "0")
+ *   HP_DXVK_TBDR_OPT     default 1 = deferred-clear selection, store-op
+ *                        none, fullscreen-overwrite dont-care, and the
+ *                        RP-safe deferred implicit flush derived from it
+ *   HP_DXVK_RP_OPT       default 2 = self-subpass dependency omitted and
+ *                        external dependency stages narrowed
+ *   HP_DXVK_IMPLICIT_FLUSH set to 0 above = no timer-driven flush at a
+ *                        render-target change
+ *   HP_DXVK_EDS          unset = VK_EXT_extended_dynamic_state kept
+ *                        ("0" disables the extension)
+ * On Adreno 6xx only, all five go back to the conservative upstream
+ * behaviour before any DXVK device exists. This is barriers / robust
+ * access / submission boundaries, NOT graphics quality: resolution,
+ * preset, textures and effects are untouched, and async pipeline
+ * compilation stays on (disabling it would confound the test and add
+ * hitches; inflight-v1 names a pipeline-cache lock if that is the wait).
+ * overwrite=1 so the HP_DXVK_IMPLICIT_FLUSH=0 default above cannot win.
+ * Detection mirrors vk_driver.cpp isTurnipAutoGpu: "adreno", then the
+ * first digit after it ('6' = 6xx), so "Adreno (TM) 660" and
+ * "Adreno660v2" both match and 7xx/8xx never do. */
+static void a6xx_conservative_profile(void)
+{
+    const char *gpu = rottrGetDetectedGpu();
+    if (!gpu) return;
+    const char *p = strcasestr(gpu, "adreno");
+    if (!p) return;
+    for (p += 6; *p && (*p < '0' || *p > '9'); p++) {}
+    if (*p != '6') return;
+    setenv("HP_DXVK_NO_ROBUST", "0", 1);
+    setenv("HP_DXVK_TBDR_OPT", "0", 1);
+    setenv("HP_DXVK_RP_OPT", "0", 1);
+    setenv("HP_DXVK_IMPLICIT_FLUSH", "1", 1);
+    setenv("HP_DXVK_EDS", "0", 1);
+    w64_log_always("[gfx-proof] a6xx-conservative-v1 robust=on tbdr=0 rp-opt=0 implicit-flush=1 eds=0 gpu=%s", gpu);
+}
+#endif
+
 __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
 {
     env_from_property();
@@ -813,6 +860,9 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     rottr_dxvk_modern_init();   /* wire both DXVK 3.2.1 libraries before driver selection */
 #endif
     rottrLoadCustomVulkanDriver(vk_tmp ? vk_tmp : w64_userdir);
+#ifdef ROTTR_DXVK19
+    a6xx_conservative_profile();   /* GPU is detected now; no DXVK device exists yet */
+#endif
     int is_panvk = (rottrGetVulkanDriverSummary() && strcasestr(rottrGetVulkanDriverSummary(), "panvk"))
                 || (rottrGetDetectedGpu() && strcasestr(rottrGetDetectedGpu(), "panvk"));
     if (is_panvk) {
