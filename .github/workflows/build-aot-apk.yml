@@ -258,6 +258,13 @@ jobs:
           # 7xx/8xx settings untouched), so it must be absent from libmain.
           grep -m1 -F '[gfx-proof] a6xx-conservative-v1 robust=on tbdr=0 rp-opt=0 implicit-flush=1 eds=0 gpu=%s' /tmp/libmain19.strings
           ! grep -q -F 'a6xx-conservative-v1' /tmp/libmain.strings
+          # winfg-proof-v1 (S24 Ultra System): sparse gate/ACTIVE proof +
+          # R32F luma-nearest fallback in BOTH game libraries.
+          for s in /tmp/libmain.strings /tmp/libmain19.strings; do
+            grep -m1 -F '[winfg-proof] winfg-proof-v1 format gate %s (%d): optimal 0x%x need 0x%x -> %s' "$s"
+            grep -m1 -F 'winfg-proof-v1 R32F linear missing (optimal 0x%x); luma-nearest fallback, colour/flow linear' "$s"
+            grep -m1 -F 'winfg-proof-v1 ACTIVE first generated frame presented %ux%u' "$s"
+          done
           grep -m1 -F 'ROTTR_BUNDLED_VK_DIR' /tmp/dex.strings
           grep -m1 -F '[gfx] gfx-real-v1 preset=' /tmp/libmain.strings
           grep -m1 -F '[gfx] gfx-real-v1 preset=' /tmp/libmain19.strings

@@ -157,7 +157,7 @@ namespace winfg {
 // resource) bindings once. External views (prev/curr/out) are wired per frame.
 static bool ensureScratch(FrameGen* fg, const DeviceDispatch* dd, VkDevice dev,
                           const VkPhysicalDeviceMemoryProperties& mp, VkDescriptorPool pool,
-                          VkSampler samp, VkExtent2D ext,
+                          VkSampler samp, VkSampler lumaSamp, VkExtent2D ext,
                           std::vector<FrameGen::Img>& pyrA, std::vector<FrameGen::Img>& pyrB,
                           std::vector<FrameGen::Img>& pyrAs,
                           std::vector<FrameGen::Img>& flowLvl, FrameGen::Img& expA, FrameGen::Img& expB,
@@ -327,7 +327,7 @@ bool FrameGen::record(VkCommandBuffer cmd, VkImageView prevView, VkImageView cur
         // leak + descriptor-pool exhaustion). The caller is single-flight
         // (previous FG fence complete), so freeing it here is safe.
         if (g_scratch.built) destroyScratch(dd_, device_, descPool_);
-        if (!ensureScratch(this, dd_, device_, memProps_, descPool_, linear_, extent_,
+        if (!ensureScratch(this, dd_, device_, memProps_, descPool_, linear_, lumaNearest_ ? nearest_ : linear_, extent_,
                       pyrA_, pyrB_, pyrAs_, flowLvl_, flowExpA_, flowExpB_,
                       pLuma_, pDown_, flowP, expandP, pSynth_, pGmReduce_, pGmPrewarp_,
                       pFlowReg_, flowRegA_, flowRegB_, flowZero_, gmSsbo_, kLevels, cfg_))
@@ -523,7 +523,7 @@ bool FrameGen::record(VkCommandBuffer cmd, VkImageView prevView, VkImageView cur
 // ---- lazy scratch builder ----
 static bool ensureScratch(FrameGen* fg, const DeviceDispatch* dd, VkDevice dev,
                           const VkPhysicalDeviceMemoryProperties& mp, VkDescriptorPool pool,
-                          VkSampler samp, VkExtent2D ext,
+                          VkSampler samp, VkSampler lumaSamp, VkExtent2D ext,
                           std::vector<FrameGen::Img>& pyrA, std::vector<FrameGen::Img>& pyrB,
                           std::vector<FrameGen::Img>& pyrAs,
                           std::vector<FrameGen::Img>& flowLvl, FrameGen::Img& expA, FrameGen::Img& expB,
@@ -567,9 +567,9 @@ static bool ensureScratch(FrameGen* fg, const DeviceDispatch* dd, VkDevice dev,
     for (int l = 1; l < kLevels; ++l) {
         S.sDownA[l-1] = allocSet(dd, dev, pool, pDown.setLayout);
         S.sDownB[l-1] = allocSet(dd, dev, pool, pDown.setLayout);
-        wImg(dd, dev, S.sDownA[l-1], 32, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, pyrA[l-1].view, samp, GEN);
+        wImg(dd, dev, S.sDownA[l-1], 32, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, pyrA[l-1].view, lumaSamp, GEN);
         wImg(dd, dev, S.sDownA[l-1], 48, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, pyrA[l].view, VK_NULL_HANDLE, GEN);
-        wImg(dd, dev, S.sDownB[l-1], 32, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, pyrB[l-1].view, samp, GEN);
+        wImg(dd, dev, S.sDownB[l-1], 32, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, pyrB[l-1].view, lumaSamp, GEN);
         wImg(dd, dev, S.sDownB[l-1], 48, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, pyrB[l].view, VK_NULL_HANDLE, GEN);
     }
 
@@ -583,8 +583,8 @@ static bool ensureScratch(FrameGen* fg, const DeviceDispatch* dd, VkDevice dev,
         int pred = (l + 1 < kLevels) ? l + 1 : -1;  // ROTTR: coarsest reads flowZero, never itself
         VkImageView currLvl = (l >= fg->flowFinest()) ? pyrAs[l].view : pyrA[l].view;
         wUbo(dd, dev, S.sFlow[l], 0, S.flowUbo[l], sizeof(FlowUBO));
-        wImg(dd, dev, S.sFlow[l], 32, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, pyrB[l].view, samp, GEN);
-        wImg(dd, dev, S.sFlow[l], 33, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, currLvl, samp, GEN);
+        wImg(dd, dev, S.sFlow[l], 32, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, pyrB[l].view, lumaSamp, GEN);
+        wImg(dd, dev, S.sFlow[l], 33, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, currLvl, lumaSamp, GEN);
         wImg(dd, dev, S.sFlow[l], 34, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, pred >= 0 ? flowLvl[pred].view : flowZero.view, samp, GEN);
         wImg(dd, dev, S.sFlow[l], 48, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, flowLvl[l].view, VK_NULL_HANDLE, GEN);
     }
@@ -596,8 +596,8 @@ static bool ensureScratch(FrameGen* fg, const DeviceDispatch* dd, VkDevice dev,
             S.sGmReduce[s] = allocSet(dd, dev, pool, pGmReduce.setLayout);
             wUbo (dd, dev, S.sGmReduce[s], 1,  S.gmUbo[s], sizeof(GMUBO));
             wSsbo(dd, dev, S.sGmReduce[s], 16, gmSsbo[s], VK_WHOLE_SIZE);
-            wImg (dd, dev, S.sGmReduce[s], 32, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, pyrB[FrameGen::kGmLevel].view, samp, GEN); // prev = template
-            wImg (dd, dev, S.sGmReduce[s], 33, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, pyrA[FrameGen::kGmLevel].view, samp, GEN); // curr = image
+            wImg (dd, dev, S.sGmReduce[s], 32, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, pyrB[FrameGen::kGmLevel].view, lumaSamp, GEN); // prev = template
+            wImg (dd, dev, S.sGmReduce[s], 33, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, pyrA[FrameGen::kGmLevel].view, lumaSamp, GEN); // curr = image
         }
     }
 
@@ -607,7 +607,7 @@ static bool ensureScratch(FrameGen* fg, const DeviceDispatch* dd, VkDevice dev,
         for (int l = fg->flowFinest(); l < kLevels; ++l) {
             S.sGmPrewarp[s][l] = allocSet(dd, dev, pool, pGmPrewarp.setLayout);
             wUbo(dd, dev, S.sGmPrewarp[s][l], 1,  S.gmUbo[s], sizeof(GMUBO));
-            wImg(dd, dev, S.sGmPrewarp[s][l], 32, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, pyrA[l].view, samp, GEN);
+            wImg(dd, dev, S.sGmPrewarp[s][l], 32, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, pyrA[l].view, lumaSamp, GEN);
             wImg(dd, dev, S.sGmPrewarp[s][l], 48, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, pyrAs[l].view, VK_NULL_HANDLE, GEN);
         }
     }
@@ -634,7 +634,7 @@ static bool ensureScratch(FrameGen* fg, const DeviceDispatch* dd, VkDevice dev,
         for (VkDescriptorSet s : all3) {
             wUbo(dd, dev, s, 0,  S.flowRegUbo, sizeof(FlowRegUBO));
             wImg(dd, dev, s, 33, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, flowLvl[F].view, samp, GEN); // f0
-            wImg(dd, dev, s, 34, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, pyrB[F].view,    samp, GEN); // luma
+            wImg(dd, dev, s, 34, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, pyrB[F].view,    lumaSamp, GEN); // luma
         }
         // iter0: in=flowLvl_[F] (=f0), out=A
         wImg(dd, dev, S.sFlowReg0,  32, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, flowLvl[F].view, samp, GEN);

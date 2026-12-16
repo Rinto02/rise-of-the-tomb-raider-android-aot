@@ -73,6 +73,13 @@ bool winfg_log_enabled() {
     std::fprintf(stderr, "\n"); \
     std::fflush(stderr); \
   } } while (0)
+// winfg-proof-v1: sparse always-on proof (requested/gate/ACTIVE/every-600
+// summary only). loggers-off-v2 hid every gate, so a System-driver report
+// (S24 Ultra, 2026-12-16) could not name why FG never activated.
+#define WPROOF(...) do { \
+    __android_log_print(ANDROID_LOG_INFO, "ROTTRWinFG", __VA_ARGS__); \
+    std::fprintf(stderr, "[winfg-proof] " __VA_ARGS__); \
+    std::fprintf(stderr, "\n"); std::fflush(stderr); } while (0)
 
 // HUD counters. input = real presents that reached the hook, output =
 // successful downstream vkQueuePresentKHR calls (real + generated), so the
@@ -88,7 +95,7 @@ bool fg_enabled() {
     const char* e = std::getenv("ROTTR_WINFG");
     g_enabled = (e && std::atoi(e) == 2) ? 1 : 0;
     if (g_enabled) g_state.store(1);
-    WLOG("winfg-v1 Win-FG x2 %s (ROTTR_WINFG=%s) model=3 alpha=0.50 single-flight=1",
+    WPROOF("winfg-proof-v1 Win-FG x2 %s (ROTTR_WINFG=%s) model=3 alpha=0.50 single-flight=1",
          g_enabled ? "requested" : "off", (e && *e) ? e : "<unset>");
   }
   return g_enabled != 0;
@@ -272,7 +279,7 @@ struct State {
 State g;
 
 void disable_fg(const char* reason) {
-  if (!g.disabled) WLOG("winfg-v1 disabled, game continues without FG: %s", reason);
+  if (!g.disabled) WPROOF("winfg-proof-v1 disabled, game continues without FG: %s", reason);
   g.disabled = true;
   g.disabled_reason = reason;
   g_state.store(0);
@@ -506,14 +513,16 @@ void forget_device_state() {
   for (auto& s : g.up_slots) s = State::UpSlot{};
 }
 
-bool format_ok(VkFormat fmt, VkFormatFeatureFlags need, const char* what) {
+bool format_ok(VkFormat fmt, VkFormatFeatureFlags need, const char* what,
+               VkFormatFeatureFlags* have_out = nullptr) {
   auto get = real_fn<PFN_vkGetPhysicalDeviceFormatProperties>(
       "vkGetPhysicalDeviceFormatProperties", g.device_owner);
   if (!get) return false;
   VkFormatProperties p{};
   get(g.phys, fmt, &p);
   bool ok = (p.optimalTilingFeatures & need) == need;
-  WLOG("format gate %s (%d): optimal 0x%x need 0x%x -> %s", what, int(fmt),
+  if (have_out) *have_out = p.optimalTilingFeatures;
+  WPROOF("winfg-proof-v1 format gate %s (%d): optimal 0x%x need 0x%x -> %s", what, int(fmt),
        unsigned(p.optimalTilingFeatures), unsigned(need), ok ? "ok" : "MISSING");
   return ok;
 }
@@ -536,7 +545,25 @@ bool ensure_fg(VkQueue queue) {
       disable_fg("swapchain format not 8-bit UNORM");
       return false;
     }
-    if (!format_ok(VK_FORMAT_R32_SFLOAT, kFlow, "R32F") ||
+    // winfg-proof-v1: R32F luma is the only float32 image. Qualcomm System
+    // drivers commonly lack SAMPLED_IMAGE_FILTER_LINEAR for R32F while
+    // Turnip exposes it; that alone killed FG. Safe fallback: keep R32F
+    // sampled+storage and bind a NEAREST sampler to luma bindings only
+    // (downsample/flowreg are texelFetch; flow SAD and the GM affine just
+    // quantize luma taps to texels). Colour and RGBA16F flow stay linear,
+    // and a driver with R32F linear (proven Turnip) is byte-identical.
+    VkFormatFeatureFlags r32_have = 0;
+    bool r32_ok = format_ok(VK_FORMAT_R32_SFLOAT, kFlow, "R32F", &r32_have);
+    bool luma_nearest = false;
+    if (!r32_ok &&
+        (r32_have & (VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT |
+                     VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) ==
+            (VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT |
+             VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) {
+      r32_ok = true; luma_nearest = true;
+      WPROOF("winfg-proof-v1 R32F linear missing (optimal 0x%x); luma-nearest fallback, colour/flow linear", unsigned(r32_have));
+    }
+    if (!r32_ok ||
         !format_ok(VK_FORMAT_R16G16B16A16_SFLOAT,
                    kFlow | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
                        VK_FORMAT_FEATURE_TRANSFER_DST_BIT, "RGBA16F") ||
@@ -590,6 +617,7 @@ bool ensure_fg(VkQueue queue) {
     cfg.multiplier = 2;
     cfg.perfPreset = 1;   // Balanced: flow at 1/4 res (upstream default)
     fg->configure(cfg);
+    fg->setLumaNearest(luma_nearest);
     if (!fg->init(&g.ddisp, &g.idisp, g.phys, g.device, g.pool_family, queue)) {
       disable_fg("Win-FG engine init failed");
       return false;
@@ -1317,7 +1345,7 @@ VkResult VKAPI_CALL wrap_CreateSwapchainKHR(VkDevice dev,
   g.swapchains[*out] = State::SwapInfo{dev, ci->imageFormat, ci->imageExtent, {}, augment, g.swap_usage};
   g.images.clear();
   g.hist_valid = false;
-  WLOG("swapchain %ux%u format %d images>=%u (dxvk %u, max %u) fifo %d augmented %d",
+  WPROOF("winfg-proof-v1 swapchain %ux%u format %d images>=%u (dxvk %u, max %u) fifo %d augmented %d",
        g.extent.width, g.extent.height, int(g.format),
        augment ? copy.minImageCount : ci->minImageCount, ci->minImageCount,
        have_caps ? caps.maxImageCount : 0, int(fifo_ok), int(augment));
@@ -1563,7 +1591,7 @@ VkResult VKAPI_CALL wrap_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* 
     g.fallback++;
     if (!(g.gate_logged_mask & uint32_t(gate_bit))) {
       g.gate_logged_mask |= uint32_t(gate_bit);
-      WLOG("present gate: %s (presents %llu generated %llu) - hook NOT running",
+      WPROOF("winfg-proof-v1 present gate: %s (presents %llu generated %llu) - hook NOT running",
            gate, (unsigned long long)g.presents,
            (unsigned long long)g.generated);
     }
@@ -1575,11 +1603,11 @@ VkResult VKAPI_CALL wrap_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* 
   if (fg_enabled() && g.disabled) fg_gate = g.disabled_reason ? g.disabled_reason : "disabled";
   else if (fg_enabled() && !g.augmented) fg_gate = "swapchain not augmented";
   else if (want_fg && !make_owned()) { want_fg = false; fg_gate = "owned images failed"; }
-  else if (want_fg && !ensure_fg(queue)) { want_fg = false; fg_gate = "engine not ready"; }
+  else if (want_fg && !ensure_fg(queue)) { want_fg = false; fg_gate = g.disabled_reason ? g.disabled_reason : "engine not ready"; }
   if (!want_fg) {
     if (fg_gate && !(g.gate_logged_mask & 1u)) {
       g.gate_logged_mask |= 1u;
-      WLOG("present gate: %s (presents %llu generated %llu) - FG NOT running%s",
+      WPROOF("winfg-proof-v1 present gate: %s (presents %llu generated %llu) - FG NOT running%s",
            fg_gate, (unsigned long long)g.presents,
            (unsigned long long)g.generated,
            upscale_on() ? ", upscale continues" : "");
@@ -1587,7 +1615,7 @@ VkResult VKAPI_CALL wrap_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* 
     if (upscale_on()) return present_upscale_only(queue, pi);
     g.fallback++;
     if (g.presents % 600 == 0)
-      WLOG("summary presents %llu generated %llu skipped %llu fallback %llu gate %s",
+      WPROOF("winfg-proof-v1 summary presents %llu generated %llu skipped %llu fallback %llu gate %s",
            (unsigned long long)g.presents, (unsigned long long)g.generated,
            (unsigned long long)g.skipped, (unsigned long long)g.fallback,
            fg_gate ? fg_gate : "off");
@@ -1781,7 +1809,7 @@ VkResult VKAPI_CALL wrap_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* 
       g.generated++;
       if (g_state.load() != 2) {
         g_state.store(2);
-        WLOG("winfg-v1 ACTIVE first generated frame presented %ux%u",
+        WPROOF("winfg-proof-v1 ACTIVE first generated frame presented %ux%u",
              work_extent().width, work_extent().height);
       }
       // Cadence pacing: hold the real present about half a work interval
@@ -1808,7 +1836,7 @@ VkResult VKAPI_CALL wrap_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* 
   rp.pWaitSemaphores = &sig_real;
   VkResult r = present_real(queue, &rp);
   if (g.presents % 600 == 0)
-    WLOG("winfg-v1 summary presents %llu generated %llu skipped %llu fallback %llu "
+    WPROOF("winfg-proof-v1 summary presents %llu generated %llu skipped %llu fallback %llu "
          "input %llu output %llu work %.1fms sleep %.1fms gpu %.2fms upscale-v1 upscaled %llu up-fallback %llu mode=%s",
          (unsigned long long)g.presents, (unsigned long long)g.generated,
          (unsigned long long)g.skipped, (unsigned long long)g.fallback,

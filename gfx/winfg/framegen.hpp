@@ -34,6 +34,9 @@ public:
     bool record(VkCommandBuffer cmd, VkImageView prevView, VkImageView currView,
                 VkImageView outView, float alpha, uint32_t gmSlot = 0);
     void destroy();
+    // winfg-proof-v1: R32F luma nearest when the driver lacks float32
+    // linear filtering (Qualcomm System). Call before init().
+    void setLumaNearest(bool v) { lumaNearest_ = v; }
     bool valid() const { return device_ != VK_NULL_HANDLE && ready_; }
     const Config& config() const { return cfg_; }
 
@@ -92,6 +95,8 @@ private:
     uint32_t         queueFamily_ = 0;
     VkPhysicalDeviceMemoryProperties memProps_{};
     VkSampler        linear_ = VK_NULL_HANDLE;
+    VkSampler        nearest_ = VK_NULL_HANDLE;
+    bool             lumaNearest_ = false;
     VkDescriptorPool descPool_ = VK_NULL_HANDLE;
 
     Config    cfg_;
