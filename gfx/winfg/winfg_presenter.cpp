@@ -106,7 +106,7 @@ int upscale_mode() {
     g_upscale = e && !std::strcmp(e, "sgsr1") ? 1
               : e && !std::strcmp(e, "fsr1") ? 2 : 0;
     const char* s = std::getenv("ROTTR_UPSCALE_SHARP");
-    WLOG("upscale-v1 mode=%s (ROTTR_UPSCALE=%s) sharpen=%s surface=%s spatial-only=1 fsr2=missing-motion-vectors-depth-jitter",
+    WPROOF("upscale-proof-v1 mode=%s (ROTTR_UPSCALE=%s) sharpen=%s surface=%s spatial-only=1 fsr2=missing-motion-vectors-depth-jitter",
          g_upscale == 1 ? "sgsr1" : g_upscale == 2 ? "fsr1" : "off",
          (e && *e) ? e : "<unset>", (s && *s) ? s : "default",
          std::getenv("ROTTR_SURFACE_SIZE") ? std::getenv("ROTTR_SURFACE_SIZE") : "<unset>");
@@ -394,18 +394,25 @@ bool make_image(VkFormat fmt, VkImageUsageFlags usage, VkExtent2D ext,
   for (uint32_t t = 0; t < mp.memoryTypeCount; t++)
     if ((req.memoryTypeBits & (1u << t)) &&
         (mp.memoryTypes[t].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) { type = t; break; }
-  if (type == UINT32_MAX) { WLOG("%s: no device-local memory type", what); return false; }
+  auto cleanup = [&] {
+    if (*view) dev_fn<PFN_vkDestroyImageView>("vkDestroyImageView")(g.device, *view, nullptr);
+    if (*img) dev_fn<PFN_vkDestroyImage>("vkDestroyImage")(g.device, *img, nullptr);
+    if (*mem) dev_fn<PFN_vkFreeMemory>("vkFreeMemory")(g.device, *mem, nullptr);
+    *img = VK_NULL_HANDLE; *mem = VK_NULL_HANDLE; *view = VK_NULL_HANDLE;
+    return false;
+  };
+  if (type == UINT32_MAX) { WPROOF("upscale-proof-v1 %s: no device-local memory type", what); return cleanup(); }
   VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
   ai.allocationSize = req.size; ai.memoryTypeIndex = type;
   r = dev_fn<PFN_vkAllocateMemory>("vkAllocateMemory")(g.device, &ai, nullptr, mem);
-  if (r != VK_SUCCESS) { WLOG("%s: vkAllocateMemory failed (%d)", what, int(r)); return false; }
+  if (r != VK_SUCCESS) { WPROOF("upscale-proof-v1 %s: vkAllocateMemory failed (%d)", what, int(r)); return cleanup(); }
   r = dev_fn<PFN_vkBindImageMemory>("vkBindImageMemory")(g.device, *img, *mem, 0);
-  if (r != VK_SUCCESS) { WLOG("%s: vkBindImageMemory failed (%d)", what, int(r)); return false; }
+  if (r != VK_SUCCESS) { WPROOF("upscale-proof-v1 %s: vkBindImageMemory failed (%d)", what, int(r)); return cleanup(); }
   VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
   vi.image = *img; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = fmt;
   vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
   r = dev_fn<PFN_vkCreateImageView>("vkCreateImageView")(g.device, &vi, nullptr, view);
-  if (r != VK_SUCCESS) { WLOG("%s: vkCreateImageView failed (%d)", what, int(r)); return false; }
+  if (r != VK_SUCCESS) { WPROOF("upscale-proof-v1 %s: vkCreateImageView failed (%d)", what, int(r)); return cleanup(); }
   return true;
 }
 
@@ -705,7 +712,7 @@ bool ensure_cmd(VkQueue queue) {
 
 bool up_fail(const char* reason) {
   if (!g.up_fail_reason)
-    WLOG("upscale-v1 GATE FAILED (%s): LINEAR full-panel blit fallback, "
+    WPROOF("upscale-proof-v1 GATE FAILED (%s): LINEAR full-panel blit fallback, "
          "never top-left", reason);
   g.up_fail_reason = reason;
   return false;
@@ -812,14 +819,16 @@ VkPipeline make_up_pipeline(const uint32_t* frag, size_t frag_len,
     ci.pMultisampleState = &ms; ci.pColorBlendState = &cb;
     ci.pDynamicState = &ds;
     ci.layout = g.up_layout; ci.renderPass = rp;
+    WPROOF("upscale-proof-v1 creating %s pipeline", what);
     VkResult r = dev_fn<PFN_vkCreateGraphicsPipelines>(
         "vkCreateGraphicsPipelines")(g.device, VK_NULL_HANDLE, 1, &ci,
                                      nullptr, &pipe);
     if (r != VK_SUCCESS) {
-      WLOG("upscale-v1 %s pipeline failed (%d)", what, int(r));
+      WPROOF("upscale-proof-v1 %s pipeline failed (%d)", what, int(r));
       pipe = VK_NULL_HANDLE;
     }
   }
+  WPROOF("upscale-proof-v1 %s pipeline %s", what, pipe ? "ok" : "FAILED");
   auto dm = dev_fn<PFN_vkDestroyShaderModule>("vkDestroyShaderModule");
   if (vert && dm) dm(g.device, vert, nullptr);
   if (fs && dm) dm(g.device, fs, nullptr);
@@ -914,7 +923,7 @@ bool ensure_upscale() {
       return up_fail("fsr1 pipeline failed");
   }
   g.up_ready = true;
-  WLOG("upscale-v1 ready mode=%s src=%ux%u dst=%ux%u format=%d usage=0x%x fg=%d sharpen=%s",
+  WPROOF("upscale-proof-v1 ready mode=%s src=%ux%u dst=%ux%u format=%d usage=0x%x fg=%d sharpen=%s",
        upscale_name(), src.width, src.height, dst.width, dst.height,
        int(g.format), unsigned(g.swap_usage), fg_enabled() ? 1 : 0,
        std::getenv("ROTTR_UPSCALE_SHARP") ? std::getenv("ROTTR_UPSCALE_SHARP")
@@ -923,16 +932,18 @@ bool ensure_upscale() {
 }
 
 bool ensure_up_slot(State::UpSlot& s, int n_inter, bool ring) {
+  if (ring && !s.fence) {
+    VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    if (dev_fn<PFN_vkCreateFence>("vkCreateFence")(g.device, &fi, nullptr,
+                                                   &s.fence) != VK_SUCCESS)
+      return false;
+  }
   if (ring && !s.cmd) {
     VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     ai.commandPool = g.pool; ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     ai.commandBufferCount = 1;
     if (dev_fn<PFN_vkAllocateCommandBuffers>("vkAllocateCommandBuffers")(
             g.device, &ai, &s.cmd) != VK_SUCCESS)
-      return false;
-    VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    if (dev_fn<PFN_vkCreateFence>("vkCreateFence")(g.device, &fi, nullptr,
-                                                   &s.fence) != VK_SUCCESS)
       return false;
     if (g.queries) {
       VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
@@ -957,6 +968,7 @@ bool ensure_up_slot(State::UpSlot& s, int n_inter, bool ring) {
                       g.extent, &s.inter[i], &s.inter_mem[i],
                       &s.inter_view[i], "fsr1 intermediate"))
         return false;
+      if (!s.inter[i] || !s.inter_view[i]) return false;
       if (!s.inter_fb[i]) {
         VkFramebufferCreateInfo ci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
         ci.renderPass = g.up_rp_inter;
@@ -1030,8 +1042,13 @@ bool record_upscale_or_blit(VkCommandBuffer cmd, VkImage src, VkImageView src_vi
                             VkImage dst, State::UpSlot& s, int set_base,
                             int inter_idx) {
   VkFramebuffer fb = g.up_ready ? up_dst_fb(dst) : VK_NULL_HANDLE;
-  if (g.up_ready && fb &&
-      (upscale_mode() == 1 || s.inter_fb[inter_idx])) {
+  bool handles_ok = src && src_view && g.up_sampler && g.up_layout &&
+      g.up_rp_dst && s.sets[set_base] &&
+      (upscale_mode() == 1 ? g.up_pipe_sgsr != VK_NULL_HANDLE
+                           : g.up_pipe_easu && g.up_pipe_rcas && g.up_rp_inter &&
+                                 s.inter_fb[inter_idx] && s.inter_view[inter_idx] &&
+                                 s.sets[set_base + 1]);
+  if (g.up_ready && fb && handles_ok) {
     VkExtent2D sw = work_extent();
     if (upscale_mode() == 1) {
       float pc[16] = {1.0f / float(sw.width), 1.0f / float(sw.height),
@@ -1087,7 +1104,7 @@ void note_upscale(bool ran) {
     g.upscaled++;
     if (!g.up_active_logged) {
       g.up_active_logged = true;
-      WLOG("upscale-v1 ACTIVE mode=%s first frame %ux%u -> %ux%u fg=%d",
+      WPROOF("upscale-proof-v1 ACTIVE mode=%s first frame %ux%u -> %ux%u fg=%d",
            upscale_name(), work_extent().width, work_extent().height,
            g.extent.width, g.extent.height, fg_enabled() ? 1 : 0);
     }
@@ -1412,7 +1429,7 @@ VkResult present_upscale_only(VkQueue queue, const VkPresentInfoKHR* pi) {
     VkResult wr = dev_fn<PFN_vkWaitForFences>("vkWaitForFences")(
         g.device, 1, &s.fence, VK_TRUE, 1000000000ull);
     if (wr != VK_SUCCESS) {
-      WLOG("upscale-v1 slot fence wait %d; presenting DXVK frame", int(wr));
+      WPROOF("upscale-proof-v1 slot fence wait %d; presenting DXVK frame", int(wr));
       g.up_fallback++;
       return present_real(queue, pi, false);
     }
@@ -1475,6 +1492,10 @@ VkResult present_upscale_only(VkQueue queue, const VkPresentInfoKHR* pi) {
   std::vector<VkPipelineStageFlags> wait_stages(
       pi->waitSemaphoreCount, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
   VkSemaphore sig = next_sem();
+  if (!sig) {
+    up_fail("semaphore creation failed"); g.up_ready = false; g.up_fallback++;
+    return present_real(queue, pi, false);
+  }
   VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
   si.waitSemaphoreCount = pi->waitSemaphoreCount;
   si.pWaitSemaphores = pi->pWaitSemaphores;
@@ -1485,7 +1506,8 @@ VkResult present_upscale_only(VkQueue queue, const VkPresentInfoKHR* pi) {
   si.pSignalSemaphores = &sig;
   VkResult sr = dev_fn<PFN_vkQueueSubmit>("vkQueueSubmit")(queue, 1, &si, s.fence);
   if (sr != VK_SUCCESS) {
-    WLOG("upscale-v1 submit failed (%d); presenting without waits", int(sr));
+    WPROOF("upscale-proof-v1 submit failed (%d); upscale off, presenting without waits", int(sr));
+    g.up_ready = false;
     g.up_fallback++;
     VkPresentInfoKHR rp = *pi;
     rp.waitSemaphoreCount = 0; rp.pWaitSemaphores = nullptr;
@@ -1498,7 +1520,7 @@ VkResult present_upscale_only(VkQueue queue, const VkPresentInfoKHR* pi) {
   rp.pWaitSemaphores = &sig;
   VkResult r = present_real(queue, &rp, false);
   if (g.presents % 600 == 0)
-    WLOG("upscale-v1 summary presents %llu upscaled %llu fallback %llu gpu %.2fms mode=%s src=%ux%u dst=%ux%u fg=0",
+    WPROOF("upscale-proof-v1 summary presents %llu upscaled %llu fallback %llu gpu %.2fms mode=%s src=%ux%u dst=%ux%u fg=0",
          (unsigned long long)g.presents, (unsigned long long)g.upscaled,
          (unsigned long long)g.up_fallback, g.up_gpu_ms_ema, upscale_name(),
          work_extent().width, work_extent().height, g.extent.width,
@@ -1566,7 +1588,7 @@ VkResult VKAPI_CALL wrap_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* 
     if (!parse_size(std::getenv("ROTTR_UPSCALE_SRC"), &src)) {
       if (!g.up_src_logged) {
         g.up_src_logged = true;
-        WLOG("upscale-v1 ROTTR_UPSCALE_SRC missing; DXVK 1:1 patch inactive, presenting DXVK frame");
+        WPROOF("upscale-proof-v1 ROTTR_UPSCALE_SRC missing; DXVK 1:1 patch inactive, presenting DXVK frame");
       }
       g.up_fallback++;
       return present_real(queue, pi, false);

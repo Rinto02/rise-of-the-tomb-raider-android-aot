@@ -264,6 +264,8 @@ jobs:
             grep -m1 -F '[winfg-proof] winfg-proof-v1 format gate %s (%d): optimal 0x%x need 0x%x -> %s' "$s"
             grep -m1 -F 'winfg-proof-v1 R32F linear missing (optimal 0x%x); luma-nearest fallback, colour/flow linear' "$s"
             grep -m1 -F 'winfg-proof-v1 ACTIVE first generated frame presented %ux%u' "$s"
+            grep -m1 -F 'upscale-proof-v1 creating %s pipeline' "$s"
+            grep -m1 -F 'upscale-proof-v1 GATE FAILED (%s): LINEAR full-panel blit fallback, never top-left' "$s"
           done
           grep -m1 -F 'ROTTR_BUNDLED_VK_DIR' /tmp/dex.strings
           grep -m1 -F '[gfx] gfx-real-v1 preset=' /tmp/libmain.strings
