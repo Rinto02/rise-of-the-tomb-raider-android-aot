@@ -291,10 +291,10 @@ jobs:
           # winfg-v1: Win-FG x2 in the dex and BOTH game libraries.
           grep -m1 -F 'winfg-v1 Win-FG x2=' /tmp/dex.strings
           grep -m1 -F 'winfg-v1=' /tmp/dex.strings
-          grep -m1 -F 'winfg-v1 Win-FG x2 %s (ROTTR_WINFG=%s) model=3 alpha=0.50 single-flight=1' /tmp/libmain.strings
-          grep -m1 -F 'winfg-v1 Win-FG x2 %s (ROTTR_WINFG=%s) model=3 alpha=0.50 single-flight=1' /tmp/libmain19.strings
-          grep -m1 -F 'winfg-v1 ACTIVE first generated frame presented' /tmp/libmain.strings
-          grep -m1 -F 'winfg-v1 ACTIVE first generated frame presented' /tmp/libmain19.strings
+          grep -m1 -F 'winfg-proof-v1 Win-FG x2 %s (ROTTR_WINFG=%s) model=3 alpha=0.50 single-flight=1' /tmp/libmain.strings
+          grep -m1 -F 'winfg-proof-v1 Win-FG x2 %s (ROTTR_WINFG=%s) model=3 alpha=0.50 single-flight=1' /tmp/libmain19.strings
+          grep -m1 -F 'winfg-proof-v1 ACTIVE first generated frame presented' /tmp/libmain.strings
+          grep -m1 -F 'winfg-proof-v1 ACTIVE first generated frame presented' /tmp/libmain19.strings
           ! grep -q -F "ZeroFG x" /tmp/libmain19.strings
           ! grep -q -F "ROTTR_ZEROFG" /tmp/libmain19.strings
           grep -m1 -F "core=core-only-v1 load=load-v1 hang=hang-v2" /tmp/dex.strings
@@ -311,10 +311,10 @@ jobs:
           ! grep -q -F 'nativeHudBadge' /tmp/dex.strings
           for s in /tmp/libmain.strings /tmp/libmain19.strings; do
             grep -m1 -F 'gfx-clarity-v1 clarity_applied=' "$s"
-            grep -m1 -F 'upscale-v1 mode=%s (ROTTR_UPSCALE=%s) sharpen=%s surface=%s spatial-only=1' "$s"
-            grep -m1 -F 'upscale-v1 ACTIVE mode=' "$s"
-            grep -m1 -F 'upscale-v1 GATE FAILED' "$s"
-            grep -m1 -F 'upscale-v1 summary presents' "$s"
+            grep -m1 -F 'upscale-proof-v1 mode=%s (ROTTR_UPSCALE=%s) sharpen=%s surface=%s spatial-only=1' "$s"
+            grep -m1 -F 'upscale-proof-v1 ACTIVE mode=' "$s"
+            grep -m1 -F 'upscale-proof-v1 GATE FAILED' "$s"
+            grep -m1 -F 'upscale-proof-v1 summary presents' "$s"
             grep -m1 -F 're2-wiring-v1 language=' "$s"
             grep -m1 -F 're2-wiring-v1 external mouse' "$s"
             grep -m1 -F 're2-wiring-v1 physical-pad rumble' "$s"
