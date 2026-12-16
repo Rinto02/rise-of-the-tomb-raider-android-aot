@@ -897,7 +897,7 @@ replace("src/dxvk/dxvk_shader.cpp",
         "  : m_stage(stage), m_code(code), m_spirvBytes(code.size()), m_interface(iface),\n    m_options(options), m_constData(std::move(constData)) {")
 replace("src/dxvk/dxvk_context.cpp",
         '#include "dxvk_context.h"\n',
-        '#include "dxvk_context.h"\n#include <algorithm>\n#include <cstdlib>\n#include <cstring>\n#include <mutex>\n#include <unordered_set>\n')
+        '#include "dxvk_context.h"\n#include <algorithm>\n#include <cstdlib>\n#include <cstring>\n#include <mutex>\n#include <unordered_set>\nextern "C" void hp_dxvk_note(int);\n')
 replace("src/dxvk/dxvk_context.cpp",
         "  void DxvkContext::dispatch(\n          uint32_t x,\n          uint32_t y,\n          uint32_t z) {\n",
         "  static bool hpAdrenoSkipMegaCs(const Rc<DxvkDevice>& dev, const Rc<DxvkShader>& cs) {\n"
@@ -1675,7 +1675,7 @@ replace("src/dxvk/dxvk_context.cpp",
         "  void DxvkContext::flushCommandList() {\n"
         "    m_hpDeferredFlush = false;\n"
         "    if (m_profFrame) m_profSubmits++;\n"
-        "    { extern \"C\" void hp_dxvk_note(int); hp_dxvk_note(4); }\n"
+        "    hp_dxvk_note(4);\n"
         "    m_device->submitCommandList(")
 replace("src/dxvk/dxvk_context.cpp",
         "  void DxvkContext::tmFullBarrier() {",
