@@ -940,6 +940,13 @@ void w64_io_stats(unsigned long long *reads, unsigned long long *read_mb, unsign
     w64_dat_stats(dat, dat_absent);
 }
 
+/* dxvk-stage-v1 (issue #1): DXVK 1.9 internal stage counters, noted by
+ * prepare.py patches (0 OMSet enter, 1 OMSet after flush, 2 OMSetUAV enter,
+ * 3 OMSetUAV after flush, 4 CS flushCommandList submit, 5 HpFlushImplicit).
+ * Freeze dump only; relaxed atomics, no gameplay logging. */
+static unsigned long long g_hp_dxvk_stage[6];
+void hp_dxvk_note(int i) { if (i >= 0 && i < 6) __atomic_add_fetch(&g_hp_dxvk_stage[i], 1, __ATOMIC_RELAXED); }
+
 static void dump_threads(const char *why, unsigned long presents, uint64_t stalled_s)
 {
     char io[1200]; uint64_t io_ns;
@@ -996,6 +1003,9 @@ static void dump_threads(const char *why, unsigned long presents, uint64_t stall
     }
     pthread_mutex_unlock(&g_slot_mu);
     for (int i = 0; i < nl; i++) w64_log_always("%s", lines[i]);
+    w64_log_always("[freeze] dxvk-stage-v1 omset=%llu/%llu omsetuav=%llu/%llu cs-submit=%llu hp-flush=%llu",
+        g_hp_dxvk_stage[0], g_hp_dxvk_stage[1], g_hp_dxvk_stage[2], g_hp_dxvk_stage[3],
+        g_hp_dxvk_stage[4], g_hp_dxvk_stage[5]);
     w64_sync_dump();
 }
 

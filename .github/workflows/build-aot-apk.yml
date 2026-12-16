@@ -217,7 +217,7 @@ jobs:
           grep -m1 -F 'cutscene=missing' /tmp/libmain.strings
           grep -m1 -F 'gpu-profiler=dropped' /tmp/libmain.strings
           grep -m1 -F 'cache=dxvk321' /tmp/dex.strings
-          ! grep -q -F 'gfx-perf-v2 tbdr-opt' /tmp/libmain.strings
+          ! grep -q -F 'gfx-perf-v2 live tbdr=' /tmp/libmain.strings
           ! grep -q -F 'cutscene-stretch-v2' /tmp/libmain.strings
           for l in libdxvk_dxgi.so libdxvk_d3d11.so libdxvk_d3d10core.so; do
             grep -q -F "lib/arm64-v8a/$l" /tmp/apk-list.txt || { echo "::error::missing from APK: $l"; exit 1; }
@@ -256,8 +256,10 @@ jobs:
           done
           # a6xx-conservative-v1 is libmain19 ONLY (modern backend and
           # 7xx/8xx settings untouched), so it must be absent from libmain.
-          grep -m1 -F '[gfx-proof] a6xx-conservative-v1 robust=on tbdr=0 rp-opt=0 implicit-flush=1 eds=0 gpu=%s' /tmp/libmain19.strings
-          ! grep -q -F 'a6xx-conservative-v1' /tmp/libmain.strings
+          grep -m1 -F '[gfx-proof] a6xx-conservative-v2 robust=on tbdr=0 rp-opt=0 implicit-flush=0 eds=0 gpu=%s' /tmp/libmain19.strings
+          grep -m1 -F 'dxvk-stage-v1 omset=%llu/%llu omsetuav=%llu/%llu cs-submit=%llu hp-flush=%llu' /tmp/libmain19.strings
+          grep -m1 -F 'gfx-perf-v2 live tbdr=' /tmp/libmain19.strings
+          ! grep -q -F 'a6xx-conservative-v2' /tmp/libmain.strings
           # winfg-proof-v1 (S24 Ultra System): sparse gate/ACTIVE proof +
           # R32F luma-nearest fallback in BOTH game libraries.
           for s in /tmp/libmain.strings /tmp/libmain19.strings; do

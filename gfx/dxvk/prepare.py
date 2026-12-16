@@ -84,9 +84,9 @@ replace("src/d3d11/d3d11_options.cpp",
         "    this->floatControls         = config.getOption<bool>(\"d3d11.floatControls\",\n"
         "      devInfo.khrDeviceDriverProperties.driverID != VK_DRIVER_ID_QUALCOMM_PROPRIETARY_KHR);")
 # ---- implicit flush at render-target changes under the bridge's control ----------
-replace("src/d3d11/d3d11_context_imm.cpp", '          ID3D11DepthStencilView*           pDepthStencilView) {\n    FlushImplicit(TRUE);\n    \n    D3D11DeviceContext::OMSetRenderTargets(', '          ID3D11DepthStencilView*           pDepthStencilView) {\n    if (int m = hp_rp_mode()) { if (m == 2) Flush(); else TmBarrier(); } else if (hp_rt_change_flush()) FlushImplicit(TRUE);\n    \n    D3D11DeviceContext::OMSetRenderTargets(')
-replace("src/d3d11/d3d11_context_imm.cpp", '    const UINT*                             pUAVInitialCounts) {\n    FlushImplicit(TRUE);\n\n    D3D11DeviceContext::OMSetRenderTargetsAndUnorderedAccessViews(', '    const UINT*                             pUAVInitialCounts) {\n    if (int m = hp_rp_mode()) { if (m == 2) Flush(); else TmBarrier(); } else if (hp_rt_change_flush()) FlushImplicit(TRUE);\n\n    D3D11DeviceContext::OMSetRenderTargetsAndUnorderedAccessViews(')
-replace("src/d3d11/d3d11_context_imm.cpp", 'namespace dxvk {\n  \n  D3D11ImmediateContext::D3D11ImmediateContext(', '// tm: the bridge places the submission boundaries between render passes itself (rp_split\n// in gfx/d3d11_bridge.cpp), because on Adreno a boundary between certain passes decides\n// whether a frame comes out right. DXVK\'s timer-driven flush at a render-target change\n// would add one wherever 750 us happen to have passed. g_hp_dxvk_implicit_flush = 0 turns\n// that one off (the other implicit flushes -- query polls, busy resources -- stay);\n// HP_DXVK_IMPLICIT_FLUSH sets it, the bridge chooses the default.\nextern "C" { int g_hp_dxvk_implicit_flush = -1; int hp_rp_mode(void); }\nstatic inline bool hp_rt_change_flush() {\n  if (g_hp_dxvk_implicit_flush < 0) {\n    const char* e = getenv("HP_DXVK_IMPLICIT_FLUSH");\n    g_hp_dxvk_implicit_flush = e && *e ? atoi(e) : 1;\n  }\n  return g_hp_dxvk_implicit_flush != 0;\n}\n\nnamespace dxvk {\n  \n  D3D11ImmediateContext::D3D11ImmediateContext(')
+replace("src/d3d11/d3d11_context_imm.cpp", '          ID3D11DepthStencilView*           pDepthStencilView) {\n    FlushImplicit(TRUE);\n    \n    D3D11DeviceContext::OMSetRenderTargets(', '          ID3D11DepthStencilView*           pDepthStencilView) {\n    hp_dxvk_note(0); if (int m = hp_rp_mode()) { if (m == 2) Flush(); else TmBarrier(); } else if (hp_rt_change_flush()) FlushImplicit(TRUE); hp_dxvk_note(1);\n    \n    D3D11DeviceContext::OMSetRenderTargets(')
+replace("src/d3d11/d3d11_context_imm.cpp", '    const UINT*                             pUAVInitialCounts) {\n    FlushImplicit(TRUE);\n\n    D3D11DeviceContext::OMSetRenderTargetsAndUnorderedAccessViews(', '    const UINT*                             pUAVInitialCounts) {\n    hp_dxvk_note(2); if (int m = hp_rp_mode()) { if (m == 2) Flush(); else TmBarrier(); } else if (hp_rt_change_flush()) FlushImplicit(TRUE); hp_dxvk_note(3);\n\n    D3D11DeviceContext::OMSetRenderTargetsAndUnorderedAccessViews(')
+replace("src/d3d11/d3d11_context_imm.cpp", 'namespace dxvk {\n  \n  D3D11ImmediateContext::D3D11ImmediateContext(', '// tm: the bridge places the submission boundaries between render passes itself (rp_split\n// in gfx/d3d11_bridge.cpp), because on Adreno a boundary between certain passes decides\n// whether a frame comes out right. DXVK\'s timer-driven flush at a render-target change\n// would add one wherever 750 us happen to have passed. g_hp_dxvk_implicit_flush = 0 turns\n// that one off (the other implicit flushes -- query polls, busy resources -- stay);\n// HP_DXVK_IMPLICIT_FLUSH sets it, the bridge chooses the default.\nextern "C" { int g_hp_dxvk_implicit_flush = -1; int hp_rp_mode(void); void hp_dxvk_note(int); }\nstatic inline bool hp_rt_change_flush() {\n  if (g_hp_dxvk_implicit_flush < 0) {\n    const char* e = getenv("HP_DXVK_IMPLICIT_FLUSH");\n    g_hp_dxvk_implicit_flush = e && *e ? atoi(e) : 1;\n  }\n  return g_hp_dxvk_implicit_flush != 0;\n}\n\nnamespace dxvk {\n  \n  D3D11ImmediateContext::D3D11ImmediateContext(')
 replace("src/d3d11/d3d11_context_imm.cpp", '#include "d3d11_cmdlist.h"', '#include <cstdlib>\n#include "d3d11_cmdlist.h"')
 
 # ---- Command buffers in flight ---------------------------------------------
@@ -1637,7 +1637,7 @@ replace("src/d3d11/d3d11_context_imm.cpp",
         "    D3D10DeviceLock lock = LockContext();\n"
         "    EmitCs([cProf = (on != 0)] (DxvkContext* ctx) { ctx->hpProfEndFrame(cProf); });\n"
         "  }\n\n"
-        "  void D3D11ImmediateContext::HpFlushImplicit() {\n"
+        "  void D3D11ImmediateContext::HpFlushImplicit() { hp_dxvk_note(5);\n"
         "    m_parent->FlushInitContext();\n"
         "    D3D10DeviceLock lock = LockContext();\n"
         "    if (m_csIsBusy || !m_csChunk->empty()) {\n"
@@ -1675,6 +1675,7 @@ replace("src/dxvk/dxvk_context.cpp",
         "  void DxvkContext::flushCommandList() {\n"
         "    m_hpDeferredFlush = false;\n"
         "    if (m_profFrame) m_profSubmits++;\n"
+        "    { extern \"C\" void hp_dxvk_note(int); hp_dxvk_note(4); }\n"
         "    m_device->submitCommandList(")
 replace("src/dxvk/dxvk_context.cpp",
         "  void DxvkContext::tmFullBarrier() {",
@@ -1891,7 +1892,7 @@ replace("src/dxvk/dxvk_renderpass.cpp",
 replace("src/dxvk/dxvk_renderpass.cpp",
         "      Logger::info(\"hp: TBDR read-only depth VK_ATTACHMENT_STORE_OP_NONE enabled\");\n",
         "      Logger::info(\"hp: TBDR read-only depth VK_ATTACHMENT_STORE_OP_NONE enabled\");\n"
-        "    Logger::warn(\"gfx-perf-v2 tbdr-opt rp-opt2 robust-off async+pipeline-cache (DXVK 1.9.2b, no graphics cuts)\");\n")
+        "    Logger::warn(str::format(\"gfx-perf-v2 live tbdr=\", getenv(\"HP_DXVK_TBDR_OPT\") ? getenv(\"HP_DXVK_TBDR_OPT\") : \"default\", \" rp-opt=\", getenv(\"HP_DXVK_RP_OPT\") ? getenv(\"HP_DXVK_RP_OPT\") : \"default\", \" no-robust=\", getenv(\"HP_DXVK_NO_ROBUST\") ? getenv(\"HP_DXVK_NO_ROBUST\") : \"default\", \" implicit-flush=\", getenv(\"HP_DXVK_IMPLICIT_FLUSH\") ? getenv(\"HP_DXVK_IMPLICIT_FLUSH\") : \"default\", \" eds=\", getenv(\"HP_DXVK_EDS\") ? getenv(\"HP_DXVK_EDS\") : \"default\"));\n")
 
 # ---- cutscene-stretch-v2: pillarbox crop in the present blit ------------------
 # Device screenshots (2026-12-15): menu and gameplay fill the 960x448

@@ -771,9 +771,9 @@ static void a6xx_conservative_profile(void)
     setenv("HP_DXVK_NO_ROBUST", "0", 1);
     setenv("HP_DXVK_TBDR_OPT", "0", 1);
     setenv("HP_DXVK_RP_OPT", "0", 1);
-    setenv("HP_DXVK_IMPLICIT_FLUSH", "1", 1);
+    setenv("HP_DXVK_IMPLICIT_FLUSH", "0", 1); /* a6xx-v2: CI56 flush=1 stalled earlier (11 vs 36 presents) in OMSetRenderTargets, whose first step is FlushImplicit */
     setenv("HP_DXVK_EDS", "0", 1);
-    w64_log_always("[gfx-proof] a6xx-conservative-v1 robust=on tbdr=0 rp-opt=0 implicit-flush=1 eds=0 gpu=%s", gpu);
+    w64_log_always("[gfx-proof] a6xx-conservative-v2 robust=on tbdr=0 rp-opt=0 implicit-flush=0 eds=0 gpu=%s", gpu);
 }
 #endif
 
