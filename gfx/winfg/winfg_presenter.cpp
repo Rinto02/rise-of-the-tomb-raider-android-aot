@@ -267,6 +267,11 @@ struct State {
     VkDeviceMemory inter_mem[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkImageView inter_view[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkFramebuffer inter_fb[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+    // srgb-copy-v1: panel UNORM final (SRGB swapchain only), raw-copied out.
+    VkImage final_img[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VkDeviceMemory final_mem[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VkImageView final_view[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VkFramebuffer final_fb[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkDescriptorSet sets[4] = {};
     VkQueryPool queries = VK_NULL_HANDLE;
     bool queries_written = false;
@@ -274,6 +279,7 @@ struct State {
   UpSlot up_slots[3];
   int up_slot_idx = 0;
   uint64_t upscaled = 0, up_fallback = 0;
+  bool blit_checked = false, blit_ok = false;
   double up_gpu_ms_ema = -1;
 };
 State g;
@@ -368,6 +374,27 @@ VkExtent2D work_extent() {
   return upscale_on() && g.src_extent.width ? g.src_extent : g.extent;
 }
 
+// srgb-copy-v1: System DXVK 1.9 picks an SRGB swapchain (43) holding
+// display-encoded bytes; Turnip picks UNORM 37. Never run the shaders
+// through SRGB views (8-bit linear intermediates, banding) and never
+// blit UNORM into SRGB (double encode): vkCmdCopyImage between sibling
+// 32-bit formats is raw, so copy bytes in, run the proven encoded-space
+// math on UNORM work images, copy bytes back. DXVK and its views are
+// untouched; UNORM swapchains keep the exact old paths.
+VkFormat work_format() {
+  switch (g.format) {
+    case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R8G8B8A8_SRGB:
+      return VK_FORMAT_R8G8B8A8_UNORM;
+    case VK_FORMAT_B8G8R8A8_UNORM: case VK_FORMAT_B8G8R8A8_SRGB:
+      return VK_FORMAT_B8G8R8A8_UNORM;
+    default: return VK_FORMAT_UNDEFINED;
+  }
+}
+bool srgb_swap() {
+  return g.format == VK_FORMAT_R8G8B8A8_SRGB ||
+         g.format == VK_FORMAT_B8G8R8A8_SRGB;
+}
+
 bool make_image(VkFormat fmt, VkImageUsageFlags usage, VkExtent2D ext,
                 VkImage* img, VkDeviceMemory* mem, VkImageView* view,
                 const char* what) {
@@ -417,12 +444,13 @@ bool make_image(VkFormat fmt, VkImageUsageFlags usage, VkExtent2D ext,
 }
 
 bool make_owned() {
+  if (!work_format()) return false;
   if (g.hist[0] && g.gen) return true;
   // History/generated are internal-sized when upscaling: Win-FG never
   // sees panel pixels. TRANSFER_SRC on history and SAMPLED on the
   // generated image are the upscale/fallback-blit reads.
   for (int i = 0; i < 2; i++)
-    if (!g.hist[i] && !make_image(g.format,
+    if (!g.hist[i] && !make_image(work_format(),
             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                 VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
             work_extent(), &g.hist[i], &g.hist_mem[i], &g.hist_view[i],
@@ -466,6 +494,9 @@ void destroy_owned() {
       if (s.inter_fb[i] && dfb) dfb(g.device, s.inter_fb[i], nullptr);
       s.inter_fb[i] = VK_NULL_HANDLE;
       one(s.inter[i], s.inter_mem[i], s.inter_view[i]);
+      if (s.final_fb[i] && dfb) dfb(g.device, s.final_fb[i], nullptr);
+      s.final_fb[i] = VK_NULL_HANDLE;
+      one(s.final_img[i], s.final_mem[i], s.final_view[i]);
     }
     std::memset(s.sets, 0, sizeof s.sets);
     s.pending = false;
@@ -498,6 +529,7 @@ void destroy_owned() {
     g.up_sampler = VK_NULL_HANDLE;
   }
   g.up_ready = g.up_tried = false;
+  g.blit_checked = g.blit_ok = false;
 }
 
 void forget_device_state() {
@@ -546,10 +578,15 @@ bool ensure_fg(VkQueue queue) {
     const VkFormatFeatureFlags kFlow = VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT |
         VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
         VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
-    if (g.format != VK_FORMAT_R8G8B8A8_UNORM &&
-        g.format != VK_FORMAT_B8G8R8A8_UNORM) {
-      WLOG("swapchain format %d is not 8-bit UNORM; Win-FG off", int(g.format));
-      disable_fg("swapchain format not 8-bit UNORM");
+    if (!work_format()) {
+      WLOG("swapchain format %d is not 8-bit UNORM/SRGB; Win-FG off", int(g.format));
+      disable_fg("swapchain format not 8-bit UNORM/SRGB");
+      return false;
+    }
+    if (g.format == VK_FORMAT_B8G8R8A8_SRGB && !upscale_on()) {
+      // RGBA generated raw-copied to BGRA would swap R/B; upscale mode
+      // renders through a BGRA final and is fine.
+      disable_fg("BGRA SRGB FG-only unsupported");
       return false;
     }
     // winfg-proof-v1: R32F luma is the only float32 image. Qualcomm System
@@ -577,9 +614,18 @@ bool ensure_fg(VkQueue queue) {
         !format_ok(VK_FORMAT_R8G8B8A8_UNORM,
                    VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT |
                        VK_FORMAT_FEATURE_BLIT_SRC_BIT, "RGBA8") ||
-        !format_ok(g.format, VK_FORMAT_FEATURE_BLIT_DST_BIT |
-                                 VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT,
-                   "swapchain")) {
+        !format_ok(g.format,
+                   srgb_swap() ? VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
+                                     VK_FORMAT_FEATURE_TRANSFER_DST_BIT
+                               : VK_FORMAT_FEATURE_BLIT_DST_BIT |
+                                     VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT,
+                   "swapchain") ||
+        (srgb_swap() &&
+         !format_ok(work_format(), VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+                                       VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
+                                       VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
+                                       VK_FORMAT_FEATURE_TRANSFER_DST_BIT,
+                    "srgb work"))) {
       disable_fg("Vulkan format features missing");
       return false;
     }
@@ -842,14 +888,15 @@ bool ensure_upscale() {
   VkExtent2D src = work_extent(), dst = g.extent;
   if (dst.width <= src.width || dst.height <= src.height)
     return up_fail("dst not larger than src (native or mismatched size)");
-  if (g.format != VK_FORMAT_R8G8B8A8_UNORM &&
-      g.format != VK_FORMAT_B8G8R8A8_UNORM)
-    return up_fail("swapchain format not 8-bit UNORM");
+  if (!work_format())
+    return up_fail("swapchain format not 8-bit UNORM/SRGB");
+  // SRGB swapchain is only raw-copied in/out, never rendered to.
   const VkImageUsageFlags kNeed = VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-      VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+      VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+      (srgb_swap() ? 0 : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
   if ((g.swap_usage & kNeed) != kNeed)
     return up_fail("swapchain usage lacks TRANSFER_SRC|DST|COLOR_ATTACHMENT");
-  if (!format_ok(g.format, VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+  if (!format_ok(work_format(), VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
                                VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
                                VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT,
                  "upscale swapchain") ||
@@ -857,7 +904,11 @@ bool ensure_upscale() {
                  VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
                      VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
                      VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT,
-                 "upscale RGBA8"))
+                 "upscale RGBA8") ||
+      (srgb_swap() &&
+       !format_ok(g.format, VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
+                                VK_FORMAT_FEATURE_TRANSFER_DST_BIT,
+                  "upscale srgb swapchain")))
     return up_fail("Vulkan format features missing");
   VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
   sci.magFilter = VK_FILTER_LINEAR; sci.minFilter = VK_FILTER_LINEAR;
@@ -903,7 +954,9 @@ bool ensure_upscale() {
   if (dev_fn<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(
           g.device, &lci, nullptr, &g.up_layout) != VK_SUCCESS)
     return up_fail("pipeline layout failed");
-  g.up_rp_dst = make_renderpass(g.format, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+  g.up_rp_dst = srgb_swap()
+      ? make_renderpass(work_format(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+      : make_renderpass(g.format, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
   g.up_rp_inter = make_renderpass(VK_FORMAT_R8G8B8A8_UNORM,
                                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
   if (!g.up_rp_dst || !g.up_rp_inter) return up_fail("renderpass failed");
@@ -932,6 +985,7 @@ bool ensure_upscale() {
 }
 
 bool ensure_up_slot(State::UpSlot& s, int n_inter, bool ring) {
+  if (!work_format()) return false;
   if (ring && !s.fence) {
     VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     if (dev_fn<PFN_vkCreateFence>("vkCreateFence")(g.device, &fi, nullptr,
@@ -953,13 +1007,16 @@ bool ensure_up_slot(State::UpSlot& s, int n_inter, bool ring) {
     }
   }
   if (ring && !s.hist &&
-      !make_image(g.format,
+      !make_image(work_format(),
                   VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                       VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                   work_extent(), &s.hist, &s.hist_mem, &s.hist_view,
                   "upscale history"))
     return false;
-  if (upscale_mode() == 2)
+  // CI62 System crash: a gate failure returns before renderpasses
+  // exist, and this block created a framebuffer with a NULL renderpass
+  // (vendor signal 11 addr=0xf0). Intermediates only when ready.
+  if (upscale_mode() == 2 && g.up_ready && g.up_rp_inter)
     for (int i = 0; i < n_inter; i++) {
       if (!s.inter[i] &&
           !make_image(VK_FORMAT_R8G8B8A8_UNORM,
@@ -979,7 +1036,44 @@ bool ensure_up_slot(State::UpSlot& s, int n_inter, bool ring) {
           return false;
       }
     }
+  if (srgb_swap())
+    for (int i = 0; i < n_inter; i++) {
+      if (!s.final_img[i] &&
+          !make_image(work_format(),
+                      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                          VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                          VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                      g.extent, &s.final_img[i], &s.final_mem[i],
+                      &s.final_view[i], "srgb final"))
+        return false;
+      if (!s.final_img[i] || !s.final_view[i]) return false;
+      if (!s.final_fb[i] && g.up_ready && g.up_rp_dst) {
+        VkFramebufferCreateInfo ci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+        ci.renderPass = g.up_rp_dst;
+        ci.attachmentCount = 1; ci.pAttachments = &s.final_view[i];
+        ci.width = g.extent.width; ci.height = g.extent.height; ci.layers = 1;
+        if (dev_fn<PFN_vkCreateFramebuffer>("vkCreateFramebuffer")(
+                g.device, &ci, nullptr, &s.final_fb[i]) != VK_SUCCESS)
+          return false;
+      }
+    }
   return true;
+}
+
+// One-time validation of the LINEAR blit fallback format features;
+// an unvalidated blit is never recorded.
+bool blit_fallback_ok() {
+  if (!g.blit_checked) {
+    g.blit_checked = true;
+    g.blit_ok = work_format() &&
+        format_ok(work_format(), VK_FORMAT_FEATURE_BLIT_SRC_BIT |
+                                     VK_FORMAT_FEATURE_BLIT_DST_BIT |
+                                     VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT,
+                  "blit fallback");
+    if (!g.blit_ok)
+      WPROOF("upscale-proof-v1 blit fallback unsupported; presenting DXVK frame untouched");
+  }
+  return g.blit_ok;
 }
 
 VkFramebuffer up_dst_fb(VkImage img) {
@@ -1041,8 +1135,11 @@ void record_up_pass(VkCommandBuffer cmd, VkPipeline pipe, VkRenderPass rp,
 bool record_upscale_or_blit(VkCommandBuffer cmd, VkImage src, VkImageView src_view,
                             VkImage dst, State::UpSlot& s, int set_base,
                             int inter_idx) {
-  VkFramebuffer fb = g.up_ready ? up_dst_fb(dst) : VK_NULL_HANDLE;
-  bool handles_ok = src && src_view && g.up_sampler && g.up_layout &&
+  VkFramebuffer fb = !g.up_ready ? VK_NULL_HANDLE
+                     : srgb_swap() ? s.final_fb[inter_idx]
+                                   : up_dst_fb(dst);
+  bool handles_ok = src && src_view && (!srgb_swap() || s.final_img[inter_idx]) &&
+      g.up_sampler && g.up_layout &&
       g.up_rp_dst && s.sets[set_base] &&
       (upscale_mode() == 1 ? g.up_pipe_sgsr != VK_NULL_HANDLE
                            : g.up_pipe_easu && g.up_pipe_rcas && g.up_rp_inter &&
@@ -1068,6 +1165,24 @@ bool record_upscale_or_blit(VkCommandBuffer cmd, VkImage src, VkImageView src_vi
       record_up_pass(cmd, g.up_pipe_rcas, g.up_rp_dst, fb,
                      s.sets[set_base + 1], s.inter_view[inter_idx], pc);
     }
+    if (srgb_swap()) {
+      // Renderpass left the UNORM final in TRANSFER_SRC; raw copy out.
+      barrier(cmd, dst, VK_IMAGE_LAYOUT_UNDEFINED,
+              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+              VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+              VK_PIPELINE_STAGE_TRANSFER_BIT);
+      VkImageCopy full{};
+      full.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+      full.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+      full.extent = {g.extent.width, g.extent.height, 1};
+      dev_fn<PFN_vkCmdCopyImage>("vkCmdCopyImage")(
+          cmd, s.final_img[inter_idx], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+          dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &full);
+      barrier(cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+              VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT,
+              VK_ACCESS_MEMORY_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+              VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+    }
     return true;
   }
   if (g.up_ready && !g.up_fail_reason)
@@ -1076,7 +1191,10 @@ bool record_upscale_or_blit(VkCommandBuffer cmd, VkImage src, VkImageView src_vi
           VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
           VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
           VK_PIPELINE_STAGE_TRANSFER_BIT);
-  barrier(cmd, dst, VK_IMAGE_LAYOUT_UNDEFINED,
+  // Never blit UNORM straight into SRGB (double encode): blit to the
+  // UNORM final, then raw-copy out below.
+  VkImage blit_dst = srgb_swap() ? s.final_img[inter_idx] : dst;
+  barrier(cmd, blit_dst, VK_IMAGE_LAYOUT_UNDEFINED,
           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
           VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
   VkImageBlit blit{};
@@ -1087,7 +1205,24 @@ bool record_upscale_or_blit(VkCommandBuffer cmd, VkImage src, VkImageView src_vi
   blit.dstOffsets[1] = {int32_t(g.extent.width), int32_t(g.extent.height), 1};
   dev_fn<PFN_vkCmdBlitImage>("vkCmdBlitImage")(
       cmd, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-      dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+      blit_dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+  if (srgb_swap()) {
+    barrier(cmd, blit_dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT);
+    barrier(cmd, dst, VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+            VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT);
+    VkImageCopy full{};
+    full.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    full.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    full.extent = {g.extent.width, g.extent.height, 1};
+    dev_fn<PFN_vkCmdCopyImage>("vkCmdCopyImage")(
+        cmd, blit_dst, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &full);
+  }
   barrier(cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
           VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT,
           VK_ACCESS_MEMORY_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -1366,6 +1501,9 @@ VkResult VKAPI_CALL wrap_CreateSwapchainKHR(VkDevice dev,
        g.extent.width, g.extent.height, int(g.format),
        augment ? copy.minImageCount : ci->minImageCount, ci->minImageCount,
        have_caps ? caps.maxImageCount : 0, int(fifo_ok), int(augment));
+  if (any_augment && srgb_swap())
+    WPROOF("srgb-copy-v1 swap=%d work=%d path=raw-copy-in/out", int(g.format),
+           int(work_format()));
   if (upscale_on()) {
     VkExtent2D expect{0, 0};
     parse_size(std::getenv("W64_RENDER_SIZE"), &expect);
@@ -1446,6 +1584,10 @@ VkResult present_upscale_only(VkQueue queue, const VkPresentInfoKHR* pi) {
       }
       s.queries_written = false;
     }
+  }
+  if (!g.up_ready && !blit_fallback_ok()) {
+    g.up_fallback++;
+    return present_real(queue, pi, false);
   }
   if (!ensure_up_slot(s, 1, true)) {
     up_fail("ring slot images failed");
@@ -1643,9 +1785,11 @@ VkResult VKAPI_CALL wrap_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* 
            fg_gate ? fg_gate : "off");
     return present_real(queue, pi);
   }
-  if (upscale_on() && g.up_ready && !ensure_up_slot(g.up_slots[0], 2, false)) {
-    up_fail("FSR1 intermediates failed");
-    g.up_ready = false;
+  if (upscale_on() &&
+      ((!g.up_ready && !blit_fallback_ok()) ||
+       !ensure_up_slot(g.up_slots[0], 2, false))) {
+    if (g.up_ready) { up_fail("FSR1 intermediates failed"); g.up_ready = false; }
+    return present_upscale_only(queue, pi);
   }
 
   // Single flight: previous FG submission complete before the global
@@ -1762,7 +1906,13 @@ VkResult VKAPI_CALL wrap_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* 
       barrier(cmd, g.images[extra_idx], VK_IMAGE_LAYOUT_UNDEFINED,
               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
               VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
-      if (gen_ok) {
+      if (gen_ok && srgb_swap()) {
+        // Format 43 only (50 FG-only disabled): raw copy, no encode.
+        dev_fn<PFN_vkCmdCopyImage>("vkCmdCopyImage")(
+            cmd, g.gen, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            g.images[extra_idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+            &region);
+      } else if (gen_ok) {
         VkImageBlit blit{};
         blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
