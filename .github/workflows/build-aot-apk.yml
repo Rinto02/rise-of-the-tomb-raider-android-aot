@@ -266,6 +266,8 @@ jobs:
             grep -m1 -F 'winfg-proof-v1 ACTIVE first generated frame presented %ux%u' "$s"
             grep -m1 -F 'upscale-proof-v1 creating %s pipeline' "$s"
             grep -m1 -F 'upscale-proof-v1 GATE FAILED (%s): LINEAR full-panel blit fallback, never top-left' "$s"
+            grep -m1 -F 'movie-proof-v1 BinkOpen #%d (%s, flags=%#x) -> NULL' "$s"
+            grep -m1 -F 'movie-proof-v1 Present error #%lu (sync %u flags %#x) -> %#x' "$s"
           done
           grep -m1 -F 'ROTTR_BUNDLED_VK_DIR' /tmp/dex.strings
           grep -m1 -F '[gfx] gfx-real-v1 preset=' /tmp/libmain.strings

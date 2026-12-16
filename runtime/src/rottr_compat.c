@@ -243,7 +243,10 @@ static void bink_open_(CPU *c)
     const char *a = AS(0); char name[160] = "?";
     if (a) { size_t i = 0; for (; i < sizeof name - 1 && a[i] >= 32 && a[i] < 127; i++) name[i] = a[i];
              name[i] = 0; if (i < 3) snprintf(name, sizeof name, "ptr=%#llx", (unsigned long long)A(0)); }
-    w64_log_error("[bink] BinkOpen(%s, flags=%#x) -> NULL (no decoder, movie skipped)", name, AU(1));
+    /* movie-proof-v1 (issue #3): w64_log_error is logger-gated, so the
+     * first-cutscene report had no movie evidence. Always, capped. */
+    { static int n = 0; if (n++ < 20)
+        w64_log_always("[bink] movie-proof-v1 BinkOpen #%d (%s, flags=%#x) -> NULL (no decoder, movie skipped)", n, name, AU(1)); }
     RET(0);
 }
 static void bink_should_skip_(CPU *c) { RET(1); }

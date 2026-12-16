@@ -927,7 +927,7 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
         prev_t = pt1;
     }
     if (hr != S_OK && !(flags & DXGI_PRESENT_TEST)) {
-        if (bad++ < 20) w64_log("[dxgi] Present #%lu (sync %u flags %#x) -> %#x", n, sync, flags, unsigned(hr));
+        if (bad++ < 20) w64_log_always("[dxgi] movie-proof-v1 Present error #%lu (sync %u flags %#x) -> %#x", n, sync, flags, unsigned(hr));
         IDXGISwapChain2* sc2 = nullptr;
         if (SUCCEEDED(static_cast<IUnknown*>(self)->QueryInterface(__uuidof(IDXGISwapChain2), reinterpret_cast<void**>(&sc2))) && sc2) {
             HANDLE h = sc2->GetFrameLatencyWaitableObject();
