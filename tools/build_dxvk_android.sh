@@ -145,7 +145,6 @@ for sym in ("src/dxgi/dxgi.sym", "src/d3d11/d3d11.sym"):
 patch("src/util/log/log.cpp", '#include "log.h"\n',
       '#include "log.h"\n#include "../rottr_dxvk_host.h"\n')
 patch("src/util/log/log.cpp", "          std::cerr << adjusted;\n",
-      "          std::cerr << adjusted;\n"
       "          if (const RottrDxvkHost* hp = rottr_dxvk_host(); hp && hp->log_line)\n"
       "            hp->log_line(int(level), line.c_str());\n")
 

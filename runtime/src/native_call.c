@@ -269,7 +269,7 @@ void w64_native_call(CPU *c, uint64_t fn)
          * hp_native_present already logs failures and periodic counts. */
         static int gate;
         if (__atomic_fetch_add(&gate, 1, __ATOMIC_RELAXED) == 0)
-            w64_log("[dxgi] Present gate: first Present%s(sync %u, flags %#x) -> %#x",
+            w64_log_always("[gfx-proof] adreno660-v1 first Present%s(sync %u, flags %#x) -> %#x",
                     kind == NK_PRESENT1 ? "1" : "", AU(1), AU(2), (uint32_t)hr);
         c->rax = (uint64_t)(uint32_t)hr;
         break;
@@ -282,21 +282,21 @@ void w64_native_call(CPU *c, uint64_t fn)
      * call. Log only: no clamp, no desc edit. */
     case NK_CREATE_SC: {        /* (this, device, DXGI_SWAP_CHAIN_DESC*, out) */
         void **out = (void **)AP(3);
-        w64_log_error("[dxgi] CreateSwapChain req %ux%u fmt %u, %u buffers, effect %u, flags %#x, windowed %u, hwnd %#llx",
+        w64_log_always("[dxgi] CreateSwapChain req %ux%u fmt %u, %u buffers, effect %u, flags %#x, windowed %u, hwnd %#llx",
                 rd32(A(2)), rd32(A(2) + 4), rd32(A(2) + 16), rd32(A(2) + 40), rd32(A(2) + 64), rd32(A(2) + 68), rd32(A(2) + 56),
                 (unsigned long long)rd64(A(2) + 48));
         c->rax = ((ncall_t)(uintptr_t)fn)(A(0), A(1), A(2), A(3), A(4), A(5), A(6), A(7), A(8), A(9), A(10), A(11), A(12), A(13));
-        w64_log_error("[dxgi] CreateSwapChain -> %#x", (uint32_t)c->rax);
+        w64_log_always("[dxgi] CreateSwapChain -> %#x", (uint32_t)c->rax);
         if ((int32_t)c->rax >= 0 && out && *out) hp_swapchain_desc_log(*out, "CreateSwapChain");
         break;
     }
     case NK_CREATE_SC_HWND: {   /* (this, device, hwnd, DXGI_SWAP_CHAIN_DESC1*, fullscreen desc*, output, out) */
         void **out = (void **)AP(6);
-        w64_log_error("[dxgi] CreateSwapChainForHwnd %#llx: req %ux%u fmt %u, %u buffers, scaling %u, effect %u, flags %#x, fullscreen desc %s windowed %u",
+        w64_log_always("[dxgi] CreateSwapChainForHwnd %#llx: req %ux%u fmt %u, %u buffers, scaling %u, effect %u, flags %#x, fullscreen desc %s windowed %u",
                 (unsigned long long)A(2), rd32(A(3)), rd32(A(3) + 4), rd32(A(3) + 8), rd32(A(3) + 24), rd32(A(3) + 28),
                 rd32(A(3) + 32), rd32(A(3) + 40), A(4) ? "yes" : "no", A(4) ? rd32(A(4) + 16) : 1);
         c->rax = ((ncall_t)(uintptr_t)fn)(A(0), A(1), A(2), A(3), A(4), A(5), A(6), A(7), A(8), A(9), A(10), A(11), A(12), A(13));
-        w64_log_error("[dxgi] CreateSwapChainForHwnd -> %#x", (uint32_t)c->rax);
+        w64_log_always("[dxgi] CreateSwapChainForHwnd -> %#x", (uint32_t)c->rax);
         if ((int32_t)c->rax >= 0 && out && *out) hp_swapchain_desc_log(*out, "CreateSwapChainForHwnd");
         break;
     }
@@ -426,21 +426,18 @@ void hp_dxvk_handle_close(void *h) { w64_handle_close((uint64_t)(uintptr_t)h); }
 void hp_dxvk_log(int level, const char *line)
 {
 #ifdef __ANDROID__
-    static int min = -1;
-    /* Every 3.2.1 Logger::info site is one-shot init/presenter state
-     * (checked: no per-shader or per-draw info), so forward info+. */
-#ifdef ROTTR_DXVK19
-    /* 1.9: errors only, plus the sparse one-shot lines (as on main). */
-    if (min < 0) { const char *e = getenv("HP_DXVK_LOG"); min = e && *e ? atoi(e) : 4; }
-    if (level >= min ||
-        !strncmp(line, "hp: loaded VkPipelineCache", 26) ||
-        !strncmp(line, "hp: DXVK async pipeline compiler", 32) ||
-        !strncmp(line, "hp: SetMaximumFrameLatency", 26))
-        w64_log_error("[dxvk] %s", line);
-#else
-    if (min < 0) { const char *e = getenv("HP_DXVK_LOG"); min = e && *e ? atoi(e) : 2; }
-    if (level >= min) w64_log_error("[dxvk] %s", line);
-#endif
+    /* adreno660-v1 sparse proof: backend logger runs at info, cerr is
+     * removed in both backends, and only one-shot device compatibility
+     * plus capped warn/error reach the exported log. */
+    static int min = -1; static int capped;
+    if (min < 0) { const char *e = getenv("HP_DXVK_LOG"); const char *v = getenv("W64_LOG");
+        min = e && *e ? atoi(e) : (v && *v && strcmp(v, "0") ? 2 : 3); }
+    if (strstr(line, "Found device:") || strstr(line, "Skipping:") ||
+        strstr(line, "Creating device:") || strstr(line, "Driver:") ||
+        strstr(line, "Vulkan:") || !strncmp(line, "hp: loaded VkPipelineCache", 26))
+        w64_log_always("[gfx-proof] %s", line);
+    else if (level >= min && __atomic_fetch_add(&capped, 1, __ATOMIC_RELAXED) < 60)
+        w64_log_always("[gfx-proof] %s", line);
 #else
     (void)level; (void)line;
 #endif

@@ -132,7 +132,7 @@ static void on_fault(int sig, siginfo_t *si, void *uc)
 
 void w64_shutdown(int code)
 {
-    w64_log("[android] exit %d", code);
+    { extern void w64_log_always(const char*, ...); w64_log_always("[gfx-proof] adreno660-v1 exit %d", code); }
     _exit(code);
 }
 
@@ -157,7 +157,7 @@ static void *game_thread(void *arg)
     (void)arg;
     if (w64_load(w64_gamedir)) { w64_log("[android] cannot load the game from %s", w64_gamedir); g_rc = 2; return NULL; }
     g_rc = w64_run_entry();
-    w64_log("[android] game returned %d", g_rc);
+    { extern void w64_log_always(const char*, ...); w64_log_always("[gfx-proof] adreno660-v1 game returned %d", g_rc); }
     w64_shutdown(g_rc);
     return NULL;
 }
@@ -781,7 +781,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
          * log: two launches, only the second one's marker survived). */
         if (freopen(errp, "a", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
     }
-    fprintf(stderr, "===== launch =====\n[core] core-only-v1 load-v1 hang-v2 fix=fix-v1 loggers-off-v2 session=%s (invalid semaphore rejected like Windows, full harvest)\n", g_session);
+    fprintf(stderr, "===== launch =====\n[core] core-only-v1 load-v1 hang-v2 fix=fix-v1 loggers-off-v2 adreno660-v1=bundled-turnip-extract+sparse-proof session=%s (invalid semaphore rejected like Windows, full harvest)\n", g_session);
     fflush(stderr);
     /* Boot verbose until first Present (core.c); freeze watchdog stays armed after. */
     {
@@ -879,7 +879,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     /* fix-v1: one always-emitted session line (the w64_log diag lines below
      * vanish under W64_LOG=0), so every exported log names its build batch,
      * session, render size, cap, CPU count and driver. */
-    w64_log_error("[diag] fix=fix-v1 session=%s render=%dx%d preset=%s cap=%d cpus=%ld gpu=%s driver=%s",
+    w64_log_always("[gfx-proof] adreno660-v1 fix=fix-v1 session=%s render=%dx%d preset=%s cap=%d cpus=%ld gpu=%s driver=%s",
                   g_session, g_sw, g_sh, preset, fps_cap, sysconf(_SC_NPROCESSORS_ONLN),
                   rottrGetDetectedGpu() ? rottrGetDetectedGpu() : "?",
                   rottrGetVulkanDriverSummary() ? rottrGetVulkanDriverSummary() : "?");

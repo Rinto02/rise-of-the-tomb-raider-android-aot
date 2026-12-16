@@ -24,6 +24,7 @@ extern "C" {
 extern char w64_userdir[1024];
 void w64_log(const char* fmt, ...);
 void w64_log_error(const char* fmt, ...);
+void w64_log_always(const char* fmt, ...);
 int w64_log_enabled(void);
 void* hp_wsi_host_open(uint32_t w, uint32_t h);
 void* hp_wsi_window_handle(void);
@@ -655,7 +656,7 @@ extern "C" int32_t hp_d3d11_create_device(void* adapter, uint32_t driver, uint32
                 n += size_t(std::snprintf(lv + n, sizeof lv - n, "%s%#x", i ? "," : "",
                                           unsigned(static_cast<const uint32_t*>(levels)[i])));
         }
-        w64_log_error("[d3d11] dxvk-modern-v3 create-device adapter=%p driver=%u flags=%#x sdk=%u levels=%u [%s] out-device=%d out-level=%d out-context=%d probe=%d",
+        w64_log_always("[gfx-proof] create-device adapter=%p driver=%u flags=%#x sdk=%u levels=%u [%s] out-device=%d out-level=%d out-context=%d probe=%d",
                       adapter, driver, flags, sdk, nlevels, lv,
                       device != nullptr, level != nullptr, context != nullptr,
                       !device && !context);
@@ -666,7 +667,7 @@ extern "C" int32_t hp_d3d11_create_device(void* adapter, uint32_t driver, uint32
                                    reinterpret_cast<ID3D11DeviceContext**>(context));
     unsigned fl = level ? *static_cast<const uint32_t*>(level) : 0;
     if (!fl && device && *device) fl = static_cast<ID3D11Device*>(*device)->GetFeatureLevel();
-    w64_log("[d3d11] D3D11CreateDevice(adapter %p, driver %u, flags %#x, %u levels) -> %#x, feature level %#x",
+    w64_log_always("[gfx-proof] adreno660-v1 D3D11CreateDevice(adapter %p, driver %u, flags %#x, %u levels) -> %#x, feature level %#x",
             adapter, driver, flags, nlevels, unsigned(hr), fl);
     if (FAILED(hr))
         w64_log_error("[d3d11] D3D11CreateDevice failed hr=%#x adapter=%p driver=%u flags=%#x levels=%u",
@@ -697,8 +698,8 @@ extern "C" int32_t hp_dxgi_create_factory(uint32_t flags, const void* riid, void
     std::lock_guard<std::mutex> lk(g_dxgi_factory_mu);
     if (!g_dxgi_factory) {
         HRESULT hr = CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&g_dxgi_factory));
-        w64_log("[dxgi] CreateDXGIFactory(flags %#x) -> %#x %p", flags, unsigned(hr), g_dxgi_factory);
-        if (FAILED(hr)) { *out = nullptr; return hr; }
+        w64_log_always("[gfx-proof] adreno660-v1 CreateDXGIFactory(flags %#x) -> %#x %p", flags, unsigned(hr), g_dxgi_factory);
+        if (FAILED(hr) || !g_dxgi_factory) { *out = nullptr; return FAILED(hr) ? hr : E_FAIL; }
     }
     return g_dxgi_factory->QueryInterface(*static_cast<const IID*>(riid), out);
 }
@@ -914,7 +915,7 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
      * at 60 fps), so no gameplay cost. */
     { static uint64_t fp0 = 0; if (!fp0) fp0 = mono_ns();
       if (n == 1 || n == 100 || n == 1000 || n % 3600 == 0)
-          w64_log_error("[load] %lu presents at +%.1fs since first Present", n, (mono_ns() - fp0) / 1e9); }
+          w64_log_always("[gfx-proof] %lu presents at +%.1fs since first Present", n, (mono_ns() - fp0) / 1e9); }
     static struct timespec t0;
     if (n % 300 == 1) {
         struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);

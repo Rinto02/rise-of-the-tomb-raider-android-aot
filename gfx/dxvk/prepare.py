@@ -56,7 +56,7 @@ replace("src/util/util_vector.h", "    _mm_store_ps(result.data, value);", "    
 replace("src/util/log/log.cpp", '#include "log.h"\n',
         '#include "log.h"\nextern "C" __attribute__((weak)) void hp_dxvk_log(int level, const char* line);\n')
 replace("src/util/log/log.cpp", "        std::cerr << prefix << line << std::endl;\n",
-        "        std::cerr << prefix << line << std::endl;\n        if (hp_dxvk_log) hp_dxvk_log(int(level), line.c_str());\n")
+        "        if (hp_dxvk_log) hp_dxvk_log(int(level), line.c_str()); /* adreno660-v1: no cerr spam */\n")
 
 # ---- Android presents landscape images as SUBOPTIMAL every frame ----------
 replace("src/d3d11/d3d11_swapchain.cpp",

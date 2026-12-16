@@ -176,9 +176,40 @@ public class RottrActivity extends SDLActivity {
          * before loading anything, so set the level here, both
          * backends. W64_LOG=1 debugging keeps info. */
         try {
-            android.system.Os.setenv("DXVK_LOG_LEVEL", Launcher.LOG ? "info" : "none", true);
+            android.system.Os.setenv("DXVK_LOG_LEVEL", "info", true); /* adreno660-v1: hook keeps sparse proof only, cerr removed */
         } catch (Throwable ignored) { }
         return new String[] { "SDL3", useModernDxvk() ? "main" : "main19" };
+    }
+
+
+    /* adreno660-v1: extractNativeLibs=false keeps libvulkan_turnip.so
+     * inside the APK, so native access() on the dladdr "base.apk!/lib/..."
+     * path always failed and Auto/Bundled Turnip silently fell back to
+     * System on every phone (device logs: "no bundled Turnip" while the
+     * APK ships it). Adreno 6xx Auto is designed to use bundled Turnip.
+     * Extract once to private storage and hand native the real dir. */
+    private void extractBundledTurnip() {
+        try {
+            File dir = new File(getFilesDir(), "bundled_vk");
+            dir.mkdirs();
+            File out = new File(dir, "libvulkan_turnip.so");
+            try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(getApplicationInfo().sourceDir)) {
+                java.util.zip.ZipEntry e = z.getEntry("lib/arm64-v8a/libvulkan_turnip.so");
+                if (e == null) return;
+                if (!out.exists() || out.length() != e.getSize()) {
+                    File tmp = new File(dir, "libvulkan_turnip.so.tmp");
+                    try (InputStream is = z.getInputStream(e);
+                         FileOutputStream fos = new FileOutputStream(tmp)) {
+                        byte[] buf = new byte[262144]; int n;
+                        while ((n = is.read(buf)) > 0) fos.write(buf, 0, n);
+                    }
+                    if (out.exists()) out.delete();
+                    if (!tmp.renameTo(out)) return;
+                }
+            }
+            out.setReadable(true, false); out.setExecutable(true, false);
+            nativeSetenv("ROTTR_BUNDLED_VK_DIR", dir.getAbsolutePath());
+        } catch (Throwable ignored) { }
     }
 
     static boolean hasBundledAot(android.content.Context ctx) {
@@ -731,6 +762,7 @@ public class RottrActivity extends SDLActivity {
         File vkTmp = new File(getCacheDir(), "adrenotools");
         vkTmp.mkdirs();
         nativeSetenv("ROTTR_VK_TEMP_DIR", vkTmp.getAbsolutePath());
+        extractBundledTurnip(); /* adreno660-v1 */
         String vkMode = (in != null && in.hasExtra("vk_driver")) ? in.getStringExtra("vk_driver") : null;
         String selectedMode;
         String customDir = null;
