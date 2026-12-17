@@ -335,7 +335,7 @@ jobs:
             grep -m1 -F '_get_wide_winmain_command_line' "$s"
             grep -m1 -F 're2-wiring-v1 nvidia-lib asked=' "$s"
             grep -m1 -F 're2-wiring-v1 SteamUserStats interface=' "$s"
-            grep -m1 -F 'diagnostic only, no fake DLC' "$s"
+            grep -m1 -F "content from player's own copy only" "$s"
             ! grep -q -F 'HatinTimeGame' "$s"
             ! grep -q -F 'texture_scale_big' "$s"
             ! grep -q -F 'ROTTR_AOT_ONLY' "$s"
