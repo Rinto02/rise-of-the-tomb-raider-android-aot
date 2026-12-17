@@ -51,6 +51,9 @@
     <string name="hud_on">On</string>
     <string name="hud_off">Off</string>
     <string name="setting_touch">Touch Controls: %1$s</string>
+    <string name="setting_camera_stick">Camera Stick (Gameplay): %1$s</string>
+    <string name="camera_stick_shown">Shown</string>
+    <string name="camera_stick_hidden">Hidden</string>
     <string name="touch_on">Always On</string>
     <string name="sec_gamepad">Gamepad &amp; Touch Controller</string>
     <string name="setting_gamepad">Gamepad: %1$s</string>
@@ -73,6 +76,9 @@
     <string name="status_source_internal">Internal storage</string>
     <string name="status_source_sdcard">SD card</string>
     <string name="status_source_hub">OBB</string>
+    <string name="status_source_media">Android/media</string>
+    <string name="status_duplicate_copies">Duplicate copies found. Active: %1$s\nNot used (delete manually to free space; the app never deletes game copies itself):%2$s</string>
+    <string name="status_already_installed">Game already installed at %1$s — importing again would create a duplicate. Delete/move that copy first, or just press Start.</string>
     <string name="status_no_data">No game data yet. Import your PC copy of Rise of the Tomb Raider or copy it via USB/SD card.</string>
     <string name="status_jit_cache_cleared">AOT code cache cleared. The game will precompile again on next launch.</string>
     <string name="status_jit_cache_empty">empty</string>
@@ -85,7 +91,24 @@
     <string name="status_pack_unreadable_err">Data pack could not be read: %1$s</string>
     <string name="progress_extracting">Extracting data pack: %1$s … %2$.2f / %3$.2f GB%4$s</string>
     <string name="progress_copying">Copying %1$s … %2$.2f / %3$.2f GB%4$s</string>
-    <string name="help_text">Requires your own PC copy of Rise of the Tomb Raider (containing ROTTR.exe and .tiger data archives; approx. 25 GB).\n\nImport target (%1$s, %2$.1f GB free):\n%3$s\n\nYou can also copy the PC folder directly via USB/SD card into any external app folder listed above or OBB folder:\n%4$s\n\nPrivate saves (app storage, migrated automatically):\n%5$s\n\nConfig overlay and AOT cache:\n%6$s</string>
+    <string name="help_text">Requires your own PC copy of Rise of the Tomb Raider (ROTTR.exe + .tiger archives; approx. 25 GB).
+
+Choose ONE location (doing both creates a duplicate; only the first found is used):
+(A) Import: copies into app storage (%1$s, %2$.1f GB free):
+%3$s
+Delete the original only after the game reaches the menu; keep your PC copy safe elsewhere.
+(B) Move (do not copy) the folder to:
+%5$s
+No import needed; detected there for mods/DLC. OBB also works:
+%4$s
+
+Saves are always in private app storage (never SD/Android/media — media saves slowed the game):
+%6$s
+
+Warning: uninstalling deletes the game copy (including Android/media) and saves. Export saves first.
+
+Config overlay and AOT cache:
+%7$s</string>
     <string name="imp_missing_files">ROTTR.exe and .tiger data archives are missing in this folder. Select your Rise of the Tomb Raider PC installation folder.</string>
     <string name="imp_low_space">Not enough free storage: %1$.1f GB required, %2$.1f GB free.</string>
     <string name="imp_low_space_extract">Not enough free storage to extract: %1$.1f GB required, %2$.1f GB free.</string>
@@ -135,7 +158,9 @@
     <string name="title_rise_of_the">RISE OF THE</string>
     <string name="title_tomb_raider">TOMB RAIDER</string>
     <string name="tap_to_start">▶  Tap to Start / Launch Game  »</string>
-    <string name="build_info">Build: v%1$s-unofficial-release\nGraphics API: Vulkan · D3D11 via DXVK-Native\nCommunity Port · Not affiliated with Square Enix or Eidos-Montréal</string>
+    <string name="build_info">Build: v%1$s-unofficial-release
+Graphics API: Vulkan · D3D11 translated to Vulkan
+Community Port · Not affiliated with Square Enix or Eidos-Montréal</string>
     <string name="menu_graphics">Graphics</string>
     <string name="menu_controls">Controls</string>
     <string name="menu_exit">Exit</string>
@@ -167,6 +192,7 @@
     <string name="label_vulkan">Vulkan Driver</string>
     <string name="label_hud">HUD</string>
     <string name="label_touch">Touch Controls</string>
+    <string name="label_camera_stick">Camera Stick (Gameplay)</string>
     <string name="label_gamepad">Gamepad</string>
     <string name="label_popup">Gamepad Popup</string>
     <string name="label_clear_cache">Clear AOT Cache</string>

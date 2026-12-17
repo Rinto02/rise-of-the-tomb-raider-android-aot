@@ -693,8 +693,8 @@ extern "C" int32_t hp_d3d11_create_device(void* adapter, uint32_t driver, uint32
                                    reinterpret_cast<ID3D11DeviceContext**>(context));
     unsigned fl = level ? *static_cast<const uint32_t*>(level) : 0;
     if (!fl && device && *device) fl = static_cast<ID3D11Device*>(*device)->GetFeatureLevel();
-    w64_log_always("[gfx-proof] adreno660-v1 D3D11CreateDevice(adapter %p, driver %u, flags %#x, %u levels) -> %#x, feature level %#x",
-            adapter, driver, flags, nlevels, unsigned(hr), fl);
+    w64_log_always("[gfx-proof] adreno660-v1 D3D11CreateDevice(adapter %p, driver %u, flags %#x, %u levels) -> %#x, feature level %#x device=%p context=%p",
+            adapter, driver, flags, nlevels, unsigned(hr), fl, device ? *device : nullptr, context ? *context : nullptr);
     if (FAILED(hr))
         w64_log_error("[d3d11] D3D11CreateDevice failed hr=%#x adapter=%p driver=%u flags=%#x levels=%u",
                       unsigned(hr), adapter, driver, flags, nlevels);
@@ -709,8 +709,8 @@ extern "C" void hp_swapchain_desc_log(void* sc, const char* when) {
     DXGI_SWAP_CHAIN_DESC d{};
     HRESULT hr = static_cast<IDXGISwapChain*>(sc)->GetDesc(&d);
     if (FAILED(hr)) { w64_log_error("[dxgi] %s actual: GetDesc -> %#x", when, unsigned(hr)); return; }
-    w64_log_error("[dxgi] %s actual %ux%u fmt %u refresh %u/%u msaa %u/%u usage %#x %u buffers effect %u flags %#x windowed %d",
-                  when, d.BufferDesc.Width, d.BufferDesc.Height, unsigned(d.BufferDesc.Format),
+    w64_log_error("[dxgi] %s actual sc=%p %ux%u fmt %u refresh %u/%u msaa %u/%u usage %#x %u buffers effect %u flags %#x windowed %d",
+                  when, sc, d.BufferDesc.Width, d.BufferDesc.Height, unsigned(d.BufferDesc.Format),
                   d.BufferDesc.RefreshRate.Numerator, d.BufferDesc.RefreshRate.Denominator,
                   d.SampleDesc.Count, d.SampleDesc.Quality, unsigned(d.BufferUsage), d.BufferCount,
                   unsigned(d.SwapEffect), d.Flags, int(d.Windowed));
@@ -928,6 +928,16 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
     }
     if (hr != S_OK && !(flags & DXGI_PRESENT_TEST)) {
         if (bad++ < 20) w64_log_always("[dxgi] movie-proof-v1 Present error #%lu (sync %u flags %#x) -> %#x", n, sync, flags, unsigned(hr));
+        { static HRESULT last_hr = S_OK;
+          if (hr != last_hr) { last_hr = hr;
+            IDXGISwapChain* sc = nullptr; ID3D11Device* dev = nullptr; HRESULT reason = E_FAIL;
+            if (SUCCEEDED(static_cast<IUnknown*>(self)->QueryInterface(__uuidof(IDXGISwapChain), reinterpret_cast<void**>(&sc))) && sc) {
+                sc->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&dev));
+                if (dev) reason = dev->GetDeviceRemovedReason();
+            }
+            w64_log_always("[gfx-proof] device-reset-v1 present=#%lu hr=%#x removed-reason=%#x sc=%p dev=%p sync=%u flags=%#x", n, unsigned(hr), unsigned(reason), (void*)sc, (void*)dev, sync, flags);
+            if (dev) dev->Release(); if (sc) sc->Release();
+          } }
         IDXGISwapChain2* sc2 = nullptr;
         if (SUCCEEDED(static_cast<IUnknown*>(self)->QueryInterface(__uuidof(IDXGISwapChain2), reinterpret_cast<void**>(&sc2))) && sc2) {
             HANDLE h = sc2->GetFrameLatencyWaitableObject();

@@ -393,6 +393,7 @@ replace(PC, "    if ((status = m_vkd->vkCreateSwapchainKHR(m_vkd->device(),\n   
         "      return status;\n"
         "    }\n")
 replace(SW, "    if (status != VK_SUCCESS && status != VK_SUBOPTIMAL_KHR)\n      RecreateSwapChain(m_vsync);",
+        "    if (status != VK_SUCCESS && status != VK_SUBOPTIMAL_KHR)\n      Logger::err(str::format(\"device-reset-v1 present-status=\", int(status)));\n"
         "    if ((status != VK_SUCCESS && status != VK_SUBOPTIMAL_KHR) || !m_presenter->hasSwapChain() || m_presenter->surfaceStale())\n      RecreateSwapChain(m_vsync);")
 
 CH = "src/d3d11/d3d11_context_imm.h"

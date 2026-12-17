@@ -782,7 +782,11 @@ static void a6xx_conservative_profile(void)
      * on 6xx. dxvk-stage-v2 counters below name whether the stall then
      * moves into the base update itself. */
     setenv("HP_DXVK_FULL_NO_IFLUSH", "1", 1);
-    w64_log_always("[gfx-proof] a6xx-conservative-v3 robust=on tbdr=0 rp-opt=0 implicit-flush=0 full-no-iflush=1 eds=0 gpu=%s", gpu);
+    /* a6xx-v4 (issue #1 CI65 650): first Present OK, then DEVICE_RESET;
+     * clean install was async-compiling pipelines. Disable async on 6xx
+     * only; device-reset-v1 capture names the reason if it still resets. */
+    setenv("DXVK_ASYNC", "0", 1);
+    w64_log_always("[gfx-proof] a6xx-conservative-v4 robust=on tbdr=0 rp-opt=0 implicit-flush=0 full-no-iflush=1 eds=0 async=0 gpu=%s", gpu);
 }
 #endif
 

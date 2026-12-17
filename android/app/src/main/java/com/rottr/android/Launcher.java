@@ -122,7 +122,7 @@ public class Launcher extends Activity {
     private View padEditorRoot;
     private int confirmKeyDown, stickDir, lastNavDir;
     private long lastNavTime;
-    private IceRow presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn, exportSavesBtn;
+    private IceRow presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, cameraStickBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn, exportSavesBtn;
     private IceRow gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn;
     private InputManager inputManager;
     private final InputManager.InputDeviceListener gamepadListener = new InputManager.InputDeviceListener() {
@@ -173,6 +173,7 @@ public class Launcher extends Activity {
     /** Preferred import destination: mounted volume with the most free space (prefers SD card for 23.5 GB PAK). */
     static File bestImportDir(Activity a) {
         List<File> dirs = allImportDirs(a);
+        for (File d : dirs) if (GameImporter.installed(d)) return d; // storage-v2: never split copies across volumes
         File best = dirs.get(0);
         long bestFree = GameImporter.freeBytes(best);
         for (int i = 1; i < dirs.size(); i++) {
@@ -200,20 +201,35 @@ public class Launcher extends Activity {
      * move) -- a player can MOVE their game folder there instead of
      * keeping a duplicate copy, and file managers / mod tools can reach
      * it for DLC and mods. Saves stay in private internal storage. */
-    static File gameDir(Activity a) {
-        for (File d : allImportDirs(a)) {
-            if (GameImporter.installed(d)) return d;
-        }
+    static List<File> installedGameDirs(Activity a) {
+        List<File> out = new ArrayList<>();
+        List<File> cand = new ArrayList<>(allImportDirs(a));
         File[] media = a.getExternalMediaDirs();
-        if (media != null) for (File m : media) {
-            if (m == null) continue;
-            File g = new File(m, "game");
-            if (GameImporter.installed(g)) return g;
+        if (media != null) for (File m : media) if (m != null) cand.add(new File(m, "game"));
+        cand.addAll(allObbDirs(a));
+        for (File d : cand) {
+            if (!GameImporter.installed(d)) continue;
+            boolean dup = false;
+            for (File o : out) {
+                try { if (o.getCanonicalPath().equals(d.getCanonicalPath())) dup = true; }
+                catch (Exception ignored) { if (o.getAbsolutePath().equals(d.getAbsolutePath())) dup = true; }
+            }
+            if (!dup) out.add(d);
         }
-        for (File o : allObbDirs(a)) {
-            if (GameImporter.installed(o)) return o;
+        return out;
+    }
+    static File gameDir(Activity a) {
+        List<File> installed = installedGameDirs(a);
+        return installed.isEmpty() ? bestImportDir(a) : installed.get(0);
+    }
+    private boolean importWouldDuplicate(File dest) {
+        for (File d : installedGameDirs(this)) {
+            if (!d.getAbsolutePath().equals(dest.getAbsolutePath())) {
+                showStatus(getString(R.string.status_already_installed, d.getAbsolutePath()));
+                return true;
+            }
         }
-        return bestImportDir(a);
+        return false;
     }
 
     /** saves=private-v1: real app-private internal storage (data/data),
@@ -415,6 +431,13 @@ public class Launcher extends Activity {
         touchBtn.setText(getString(R.string.setting_touch, getString(R.string.touch_on)));
         touchBtn.valueText = getString(R.string.touch_on);
         touchBtn.valueSprite = "val_always_on";
+        if (cameraStickBtn != null) {
+            boolean hideCam = p.getBoolean(PadView.PREF_HIDE_CAMERA, false);
+            cameraStickBtn.setText(getString(R.string.setting_camera_stick,
+                    getString(hideCam ? R.string.camera_stick_hidden : R.string.camera_stick_shown)));
+            cameraStickBtn.valueText = getString(hideCam ? R.string.camera_stick_hidden : R.string.camera_stick_shown);
+            cameraStickBtn.valueSprite = hideCam ? "toggle_off" : "toggle_on";
+        }
 
         if (padPopupBtn != null) {
             boolean popup = p.getBoolean(PREF_PAD_POPUP, true);
@@ -432,7 +455,7 @@ public class Launcher extends Activity {
         drvBtn.valueSprite = selCustom != null ? null
                 : "turnip".equals(drvMode) ? "val_drv_turnip"
                 : "system".equals(drvMode) ? "val_drv_system" : "val_auto";
-        for (IceRow r : new IceRow[]{presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, padPopupBtn, drvBtn}) {
+        for (IceRow r : new IceRow[]{presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, cameraStickBtn, padPopupBtn, drvBtn}) {
             if (r != null) r.invalidate();
         }
         removeDrvBtn.setVisibility(selCustom != null ? View.VISIBLE : View.GONE);
@@ -1743,6 +1766,7 @@ public class Launcher extends Activity {
             }
         });
         touchBtn = featureButton(0, v -> showStatus(getString(R.string.setting_touch, getString(R.string.touch_on))));
+        cameraStickBtn = featureButton(0, v -> togglePref(PadView.PREF_HIDE_CAMERA, false));
         gamepadBtn = featureButton(0, v -> {
             updateGamepadButton();
             List<InputDevice> pads = PadView.realGamepads();
@@ -1767,6 +1791,7 @@ public class Launcher extends Activity {
                     .remove(PadView.PREF_PAD_CUSTOM)
                     .remove(PadView.PREF_NATIVE_SCALE)
                     .remove(PadView.PREF_PAD_OPACITY)
+                    .remove(PadView.PREF_HIDE_CAMERA)
                     .putBoolean(PREF_PAD_POPUP, true)
                     .apply();
             updateSettingButtons();
@@ -1807,6 +1832,7 @@ public class Launcher extends Activity {
         setupRow(drvBtn, "ic_chip", "lbl_vulkan", R.string.label_vulkan, MODE_CHEV);
         setupRow(hudBtn, "ic_hud", "lbl_hud", R.string.label_hud, MODE_CHEV);
         setupRow(touchBtn, "ic_touch", "lbl_touch", R.string.label_touch, MODE_CHEV);
+        setupRow(cameraStickBtn, "ic_touch", null, R.string.label_camera_stick, MODE_TOGGLE);
         setupRow(gamepadBtn, "ic_pad2", "lbl_gamepad", R.string.label_gamepad, MODE_RIGHT);
         setupRow(padCustomizeBtn, "ic_wrench", "lbl_customize", 0, MODE_ARROW);
         setupRow(padPopupBtn, "ic_popup", "lbl_popup", R.string.label_popup, MODE_TOGGLE);
@@ -1854,6 +1880,7 @@ public class Launcher extends Activity {
         // Controls: existing real gamepad/touch layout customization.
         LinearLayout pageControls = categoryPage();
         addFeature(pageControls, touchBtn, 96, 10);
+        addFeature(pageControls, cameraStickBtn, 96, 10);
         // Dynamic only: real connected pad name(s) or none, never a fake pad.
         addFeature(pageControls, gamepadBtn, 96, 10);
         addFeature(pageControls, padCustomizeBtn, 96, 10);
@@ -1930,12 +1957,13 @@ public class Launcher extends Activity {
         cyclers.put(hudBtn, d -> togglePref(PREF_HUD, true));
         cyclers.put(drvBtn, this::cycleDriver);
         cyclers.put(padPopupBtn, d -> togglePref(PREF_PAD_POPUP, true));
+        cyclers.put(cameraStickBtn, d -> togglePref(PadView.PREF_HIDE_CAMERA, false));
 
         // Focus order, exactly the rows above. Disabled/hidden rows
         // (empty cache, no custom driver) are skipped live.
         pageButtons.add(new ArrayList<>(java.util.Arrays.asList(presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, drvBtn, hudBtn)));
         pageButtons.add(new ArrayList<>(java.util.Arrays.asList(
-                touchBtn, gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn)));
+                touchBtn, cameraStickBtn, gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn)));
         List<Button> optionRows = new ArrayList<>(java.util.Arrays.asList(
                 langBtn, importBtn, packBtn, importDrvBtn, removeDrvBtn));
         if (clearJitBtn != null) optionRows.add(clearJitBtn);
@@ -2141,11 +2169,16 @@ public class Launcher extends Activity {
         File target = bestImportDir(this);
         String targetKind = getString(isSdCard(this, target) ? R.string.status_source_sdcard : R.string.status_source_internal);
         File obb = getObbDir();
+        File[] mediaDirs = getExternalMediaDirs();
+        File mediaGame = mediaDirs != null && mediaDirs.length > 0 && mediaDirs[0] != null
+                ? new File(mediaDirs[0], "game") : null;
+        if (mediaGame != null) mediaGame.mkdirs();
         helpView.setText(getString(R.string.help_text,
                 targetKind,
                 GameImporter.freeBytes(target) / 1e9,
                 target.getAbsolutePath(),
                 obb != null ? obb.getAbsolutePath() : "Android/obb/com.rottr.android",
+                mediaGame != null ? mediaGame.getAbsolutePath() : "Android/media/com.rottr.android/game",
                 saveDir(this).getAbsolutePath(),
                 userDir(this).getAbsolutePath()));
 
@@ -2154,7 +2187,7 @@ public class Launcher extends Activity {
         List<File> packSearch = new ArrayList<>(allObbDirs(this));
         packSearch.add(GameImporter.HUB_FALLBACK);
         File pack = ok ? null : GameImporter.findPack(packSearch);
-        if (pack != null && importer == null) { unpack(pack, pack::delete); return; }
+        if (pack != null && importer == null) { unpack(pack, null); return; } // storage-v2: never auto-delete the ZIP
         play.setEnabled(true);
         play.setAlpha(1f);
         play.setText(R.string.menu_start);
@@ -2162,10 +2195,20 @@ public class Launcher extends Activity {
         ensureValidFocus();
         if (ok) {
             String src;
-            if (isSdCard(this, found)) src = getString(R.string.status_source_sdcard);
+            boolean isMedia = mediaGame != null && found.getAbsolutePath().startsWith(mediaDirs[0].getAbsolutePath());
+            if (isMedia) src = getString(R.string.status_source_media);
+            else if (isSdCard(this, found)) src = getString(R.string.status_source_sdcard);
             else if (obb != null && found.getAbsolutePath().startsWith(obb.getAbsolutePath())) src = getString(R.string.status_source_hub);
             else src = getString(R.string.status_source_internal);
-            locationView.setText(getString(R.string.status_data_found, src, found.getAbsolutePath()));
+            String loc = getString(R.string.status_data_found, src, found.getAbsolutePath());
+            List<File> copies = installedGameDirs(this);
+            if (copies.size() > 1) {
+                StringBuilder others = new StringBuilder();
+                for (int i = 1; i < copies.size(); i++) others.append("\n").append(copies.get(i).getAbsolutePath());
+                loc += "\n" + getString(R.string.status_duplicate_copies, found.getAbsolutePath(), others.toString());
+                android.util.Log.i("ROTTRRecomp", "[storage] storage-v2 copies=" + copies.size() + " active=" + found.getAbsolutePath());
+            }
+            locationView.setText(loc);
         } else {
             locationView.setText(R.string.status_no_data);
         }
@@ -2187,8 +2230,9 @@ public class Launcher extends Activity {
     }
 
     private void unpack(File pack, Runnable afterwards) {
-        setBusy(true);
         File dest = bestImportDir(this);
+        if (importWouldDuplicate(dest)) return;
+        setBusy(true);
         importer = new GameImporter(this, dest, (file, done, total, bps) -> ui.post(() -> {
             bar.setProgress(total > 0 ? (int) (done * 1000 / total) : 0);
             String rate = bps > 0 ? String.format(Locale.ROOT, " (%.0f MB/s)", bps / 1e6) : "";
@@ -2254,6 +2298,7 @@ public class Launcher extends Activity {
     }
 
     private void pickPack() {
+        if (importWouldDuplicate(bestImportDir(this))) return;
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("*/*");
@@ -2367,6 +2412,7 @@ public class Launcher extends Activity {
     }
 
     private void pickFolder() {
+        if (importWouldDuplicate(bestImportDir(this))) return;
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         startActivityForResult(i, PICK_FOLDER);
     }
@@ -2413,9 +2459,7 @@ public class Launcher extends Activity {
             try {
                 packFd = getContentResolver().openFileDescriptor(doc, "r");
                 if (packFd == null) { showStatus(R.string.status_pack_unreadable); return; }
-                unpack(null, () -> {
-                    try { android.provider.DocumentsContract.deleteDocument(getContentResolver(), doc); } catch (Exception ignored) { }
-                });
+                unpack(null, null); // storage-v2: ZIP stays; delete manually after menu
             } catch (Exception e) {
                 showStatus(getString(R.string.status_pack_unreadable_err, String.valueOf(e.getMessage())));
             }
