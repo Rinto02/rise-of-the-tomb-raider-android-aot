@@ -58,9 +58,10 @@ Earlier real device capture, 2026-12-15: Redmi Turbo 4 Pro / Adreno 825, HUD **1
 
 ## Install
 1. Install the release APK (ARM64 Android).
-2. Import your own PC game folder in the launcher.
+2. Import your own PC game folder in the launcher. Import copies the game into the app's own storage (internal or SD card, whichever has more free space) and the game runs from that copy — it never runs from the shared folder you picked, because the game opens its files by real path and shared/SAF storage is slower and not directly openable. Once the game reaches the menu, you can delete the original folder/ZIP from shared storage to free the duplicate space. Alternatively, move (don't copy) the game folder to `Android/media/com.rottr.android/game` and the launcher will detect it there, where file managers can reach it for mods/DLC.
 3. First launch precompiles the AOT cache on your phone — let it finish.
 4. System Vulkan is the safe first test. An imported custom driver is the experimental path.
+5. Saves live in private app storage (fast, not shared storage). **Uninstalling the app deletes the imported game copy and the saves** — use Options → Export Saves to Download for a backup, and keep your PC copy safe.
 
 ## Credits
 - **zwaetschge** — [resident-evil-2-android](https://github.com/zwaetschge/resident-evil-2-android) runtime architecture (MIT), via the author's Shadow of the Tomb Raider Android port

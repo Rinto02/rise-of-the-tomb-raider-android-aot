@@ -122,7 +122,7 @@ public class Launcher extends Activity {
     private View padEditorRoot;
     private int confirmKeyDown, stickDir, lastNavDir;
     private long lastNavTime;
-    private IceRow presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
+    private IceRow presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn, exportSavesBtn;
     private IceRow gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn;
     private InputManager inputManager;
     private final InputManager.InputDeviceListener gamepadListener = new InputManager.InputDeviceListener() {
@@ -194,10 +194,21 @@ public class Launcher extends Activity {
         return false;
     }
 
-    /** Locates installed game data across internal storage, removable SD card, and OBB dirs. */
+    /** Locates installed game data across internal storage, removable SD card, and OBB dirs.
+     * storage-v1 (issues #6/#8): Android/media/<pkg>/game is also detected
+     * (after the existing app-data locations, so current installs never
+     * move) -- a player can MOVE their game folder there instead of
+     * keeping a duplicate copy, and file managers / mod tools can reach
+     * it for DLC and mods. Saves stay in private internal storage. */
     static File gameDir(Activity a) {
         for (File d : allImportDirs(a)) {
             if (GameImporter.installed(d)) return d;
+        }
+        File[] media = a.getExternalMediaDirs();
+        if (media != null) for (File m : media) {
+            if (m == null) continue;
+            File g = new File(m, "game");
+            if (GameImporter.installed(g)) return g;
         }
         for (File o : allObbDirs(a)) {
             if (GameImporter.installed(o)) return o;
@@ -753,6 +764,58 @@ public class Launcher extends Activity {
             startActivityForResult(i, EXPORT_LOG);
         } catch (Exception e) {
             showStatus(getString(R.string.status_log_export_failed, String.valueOf(e.getMessage())));
+        }
+    }
+
+    /** storage-v1 (issue #8): saves live in private internal storage
+     * (fast, no shared-storage slowdown; uninstall deletes them), so
+     * give the player a real way out: copy every save file to
+     * Download/rottr-saves-<timestamp>/ via MediaStore, structure kept. */
+    private void exportSaves() {
+        String ts = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new java.util.Date());
+        String folder = "rottr-saves-" + ts;
+        new Thread(() -> {
+            int[] count = {0};
+            try {
+                exportSaveTree(saveDir(this), "", folder, count);
+                if (count[0] == 0) {
+                    ui.post(() -> showStatus(R.string.status_no_saves));
+                } else {
+                    ui.post(() -> showStatus(getString(R.string.status_saves_exported, folder, count[0])));
+                }
+            } catch (Exception e) {
+                ui.post(() -> showStatus(getString(R.string.status_saves_export_failed, String.valueOf(e.getMessage()))));
+            }
+        }, "saves-export").start();
+    }
+
+    private void exportSaveTree(File dir, String rel, String folder, int[] count) throws java.io.IOException {
+        File[] list = dir.listFiles();
+        if (list == null) return;
+        for (File f : list) {
+            String r = rel.isEmpty() ? f.getName() : rel + "/" + f.getName();
+            if (f.isDirectory()) { exportSaveTree(f, r, folder, count); continue; }
+            if (!f.isFile() || f.length() == 0) continue;
+            String parent = r.contains("/") ? r.substring(0, r.lastIndexOf('/')) : "";
+            android.content.ContentValues values = new android.content.ContentValues();
+            values.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, f.getName());
+            values.put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/octet-stream");
+            values.put(android.provider.MediaStore.Downloads.RELATIVE_PATH,
+                    Environment.DIRECTORY_DOWNLOADS + "/" + folder + (parent.isEmpty() ? "" : "/" + parent));
+            values.put(android.provider.MediaStore.Downloads.IS_PENDING, 1);
+            Uri uri = getContentResolver().insert(
+                    android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+            if (uri == null) throw new java.io.IOException("MediaStore insert returned null");
+            try (java.io.InputStream in = new java.io.FileInputStream(f);
+                 java.io.OutputStream os = getContentResolver().openOutputStream(uri, "wt")) {
+                if (os == null) throw new java.io.IOException("openOutputStream returned null");
+                byte[] buf = new byte[64 * 1024]; int n;
+                while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
+            }
+            android.content.ContentValues done = new android.content.ContentValues();
+            done.put(android.provider.MediaStore.Downloads.IS_PENDING, 0);
+            getContentResolver().update(uri, done, null, null);
+            count[0]++;
         }
     }
 
@@ -1724,6 +1787,7 @@ public class Launcher extends Activity {
         });
         copyLogBtn = featureButton(R.string.btn_copy_log, v -> copyRuntimeLog());
         exportLogBtn = featureButton(R.string.btn_export_log, v -> exportRuntimeLog());
+        exportSavesBtn = featureButton(R.string.btn_export_saves, v -> exportSaves());
 
         setupRow(presetBtn, "ic_gear", "lbl_preset", R.string.label_preset, MODE_CHEV);
         setupRow(resBtn, "ic_monitor", "lbl_resolution", R.string.label_resolution, MODE_CHEV);
@@ -1754,6 +1818,7 @@ public class Launcher extends Activity {
         setupRow(clearJitBtn, "ic_trash", "lbl_clearcache", R.string.label_clear_cache, MODE_RIGHT);
         setupRow(copyLogBtn, "ic_archive", "lbl_copylog", 0, MODE_NONE);
         setupRow(exportLogBtn, "ic_download", "lbl_exportlog", 0, MODE_NONE);
+        setupRow(exportSavesBtn, "ic_download", null, 0, MODE_NONE);
 
         locationView = new TextView(this);
         locationView.setTextColor(CREAM);
@@ -1810,6 +1875,7 @@ public class Launcher extends Activity {
         addFeature(pageOptions, removeDrvBtn, 100, 10);
         if (clearJitBtn != null) addFeature(pageOptions, clearJitBtn, 100, 10);
         addFeature(pageOptions, exportLogBtn, 100, 10);
+        addFeature(pageOptions, exportSavesBtn, 100, 10);
         addFeature(pageOptions, copyLogBtn, 100, 10);
         if (fontLauncher == null && enSprites && ice("lbl_about") != null) {
             ImageView aboutHdr = new ImageView(this);
@@ -1874,6 +1940,7 @@ public class Launcher extends Activity {
                 langBtn, importBtn, packBtn, importDrvBtn, removeDrvBtn));
         if (clearJitBtn != null) optionRows.add(clearJitBtn);
         optionRows.add(exportLogBtn);
+        optionRows.add(exportSavesBtn);
         optionRows.add(copyLogBtn);
         optionRows.add(repoBtn);
         pageButtons.add(optionRows);

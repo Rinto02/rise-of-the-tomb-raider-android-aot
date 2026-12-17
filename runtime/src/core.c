@@ -3,6 +3,7 @@
  */
 #define _GNU_SOURCE
 #include "w64.h"
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -940,12 +941,43 @@ void w64_io_stats(unsigned long long *reads, unsigned long long *read_mb, unsign
     w64_dat_stats(dat, dat_absent);
 }
 
-/* dxvk-stage-v1 (issue #1): DXVK 1.9 internal stage counters, noted by
+/* dxvk-stage-v1/v2 (issue #1): DXVK 1.9 internal stage counters, noted by
  * prepare.py patches (0 OMSet enter, 1 OMSet after flush, 2 OMSetUAV enter,
- * 3 OMSetUAV after flush, 4 CS flushCommandList submit, 5 HpFlushImplicit).
- * Freeze dump only; relaxed atomics, no gameplay logging. */
-static unsigned long long g_hp_dxvk_stage[6];
-void hp_dxvk_note(int i) { if (i >= 0 && i < 6) __atomic_add_fetch(&g_hp_dxvk_stage[i], 1, __ATOMIC_RELAXED); }
+ * 3 OMSetUAV after flush, 4 CS flushCommandList submit, 5 HpFlushImplicit,
+ * 6 UpdateSubresource enter, 7 after its FlushImplicit, 9/10 same for
+ * UpdateSubresource1). CI62 (660+650): OMSet balanced 284/284, render
+ * thread blocked in UpdateSubresource; enter==after-flush+1 means blocked
+ * in the flush, equal means blocked in the base update. Freeze dump only;
+ * relaxed atomics, no gameplay logging. */
+static unsigned long long g_hp_dxvk_stage[12];
+void hp_dxvk_note(int i) { if (i >= 0 && i < 12) __atomic_add_fetch(&g_hp_dxvk_stage[i], 1, __ATOMIC_RELAXED); }
+
+/* host-threads-v1 (issue #1): the freeze dump listed guest threads only;
+ * the graphics CS/pipeline-compiler host threads a guest thread may be
+ * waiting on were invisible. Bounded /proc/self/task census: name, state,
+ * wchan. Stall-only, no gameplay cost. */
+static void dump_host_threads(void)
+{
+    DIR *d = opendir("/proc/self/task");
+    if (!d) return;
+    struct dirent *de; int n = 0;
+    while ((de = readdir(d)) && n < 96) {
+        if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
+        char path[128], comm[64] = "?", state = '?', wchan[64] = "?";
+        snprintf(path, sizeof path, "/proc/self/task/%s/comm", de->d_name);
+        FILE *f = fopen(path, "r");
+        if (f) { if (fgets(comm, sizeof comm, f)) comm[strcspn(comm, "\n")] = 0; fclose(f); }
+        snprintf(path, sizeof path, "/proc/self/task/%s/stat", de->d_name);
+        f = fopen(path, "r");
+        if (f) { char buf[512]; if (fgets(buf, sizeof buf, f)) { char *rp = strrchr(buf, ')'); if (rp && rp[1] == ' ') state = rp[2]; } fclose(f); }
+        snprintf(path, sizeof path, "/proc/self/task/%s/wchan", de->d_name);
+        f = fopen(path, "r");
+        if (f) { if (fgets(wchan, sizeof wchan, f)) wchan[strcspn(wchan, "\n")] = 0; fclose(f); }
+        w64_log_always("[freeze] host tid %s %s state=%c wchan=%s", de->d_name, comm, state, wchan);
+        n++;
+    }
+    closedir(d);
+}
 
 static void dump_threads(const char *why, unsigned long presents, uint64_t stalled_s)
 {
@@ -1006,6 +1038,9 @@ static void dump_threads(const char *why, unsigned long presents, uint64_t stall
     w64_log_always("[freeze] dxvk-stage-v1 omset=%llu/%llu omsetuav=%llu/%llu cs-submit=%llu hp-flush=%llu",
         g_hp_dxvk_stage[0], g_hp_dxvk_stage[1], g_hp_dxvk_stage[2], g_hp_dxvk_stage[3],
         g_hp_dxvk_stage[4], g_hp_dxvk_stage[5]);
+    w64_log_always("[freeze] dxvk-stage-v2 upd=%llu/%llu upd1=%llu/%llu",
+        g_hp_dxvk_stage[6], g_hp_dxvk_stage[7], g_hp_dxvk_stage[9], g_hp_dxvk_stage[10]);
+    dump_host_threads();
     w64_sync_dump();
 }
 

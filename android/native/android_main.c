@@ -773,7 +773,16 @@ static void a6xx_conservative_profile(void)
     setenv("HP_DXVK_RP_OPT", "0", 1);
     setenv("HP_DXVK_IMPLICIT_FLUSH", "0", 1); /* a6xx-v2: CI56 flush=1 stalled earlier (11 vs 36 presents) in OMSetRenderTargets, whose first step is FlushImplicit */
     setenv("HP_DXVK_EDS", "0", 1);
-    w64_log_always("[gfx-proof] a6xx-conservative-v2 robust=on tbdr=0 rp-opt=0 implicit-flush=0 eds=0 gpu=%s", gpu);
+    /* a6xx-v3 (issue #1, CI62 660 + CI62 650 logs): both phones stall at
+     * 11 presents with the render thread blocked inside UpdateSubresource
+     * (DeviceContext slot 48, seq unchanged across dumps) while the OMSet
+     * stage counters are balanced 284/284 -- the render-target flush is
+     * exonerated. The first step of UpdateSubresource is FlushImplicit,
+     * an optional optimisation flush; skip it (and ExecuteCommandList's)
+     * on 6xx. dxvk-stage-v2 counters below name whether the stall then
+     * moves into the base update itself. */
+    setenv("HP_DXVK_FULL_NO_IFLUSH", "1", 1);
+    w64_log_always("[gfx-proof] a6xx-conservative-v3 robust=on tbdr=0 rp-opt=0 implicit-flush=0 full-no-iflush=1 eds=0 gpu=%s", gpu);
 }
 #endif
 

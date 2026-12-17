@@ -12,6 +12,7 @@
     <string name="btn_clear_jit_cache">AOT-Cache leeren (%1$s)</string>
     <string name="btn_copy_log">Runtime-Log kopieren</string>
     <string name="btn_export_log">Log in Download exportieren</string>
+    <string name="btn_export_saves">Spielstände in Download exportieren</string>
     <string name="setting_preset">Preset: %1$s</string>
     <string name="preset_low">Niedrig</string>
     <string name="preset_balanced">Ausgewogen</string>
@@ -136,6 +137,9 @@
     <string name="tap_to_start">▶  Tippen zum Starten / Spiel starten  »</string>
     <string name="build_info">Build: v%1$s-unofficial-release\nGrafik-API: Vulkan · D3D11 via DXVK-Native\nCommunity-Port · Nicht mit Square Enix oder Eidos-Montréal verbunden</string>
     <string name="status_log_downloaded">Log in Download/%1$s gespeichert (%2$d KB).</string>
+    <string name="status_saves_exported">Spielstände nach Download/%1$s exportiert (%2$d Dateien).</string>
+    <string name="status_no_saves">Noch keine Spielstände gefunden.</string>
+    <string name="status_saves_export_failed">Spielstand-Export fehlgeschlagen: %1$s</string>
     <string name="menu_start">Start</string>
     <string name="menu_graphics">Grafik</string>
     <string name="menu_controls">Steuerung</string>

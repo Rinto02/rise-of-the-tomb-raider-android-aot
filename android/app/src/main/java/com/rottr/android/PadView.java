@@ -75,8 +75,10 @@ import android.view.View;
  * state. The launcher editor is always visible.
  * Multitouch: one pointer owns one control, one pointer per stick,
  * pointer up clears exactly its control, cancel / pause / focus
- * loss clears everything. No free-drag mouse look in gameplay (the
- * camera stick owns the camera); NAV keeps tap-to-click only.
+ * loss clears everything. swipe-look-v1 (issue #7): dragging on empty
+ * gameplay area also drives the camera (floating stick anchored at the
+ * touch start; the camera stick still works and wins if both are held);
+ * NAV keeps tap-to-click only.
  *
  * touch-editor-v1: the launcher editor has GAME / AIM / WEAPON /
  * NAV tabs and drags every control those states can show (both
@@ -1203,7 +1205,7 @@ public class PadView extends View {
             return true;
         }
         case MotionEvent.ACTION_MOVE:
-            if (moveSticks(e)) recompute();
+            if (moveSticks(e) | swipeLook(e)) recompute();
             return true;
         case MotionEvent.ACTION_CANCEL:
             clearInput("touch cancel");
@@ -1215,6 +1217,7 @@ public class PadView extends View {
             if (h == null) { recompute(); return true; }
             if (h == OWN_MOVE) lx = ly = 0;
             else if (h == OWN_CAMERA) rx = ry = 0;
+            else if (h == OWN_EMPTY && state == STATE_GAME && !owned(OWN_CAMERA)) rx = ry = 0;
             else if (h == C_AIM) { pruneHidden(); log("aim released, combat hidden"); }
             else if (h <= OWN_WEAPON0 && h >= OWN_WEAPON0 - 3) {
                 weaponOpen = false; handler.removeCallbacks(weaponTimeout);
@@ -1234,6 +1237,36 @@ public class PadView extends View {
         }
         }
         return true;
+    }
+
+    private boolean swipeLogged;
+    /** swipe-look-v1 (issue #7): an empty-area drag in gameplay is a
+     * floating camera stick anchored where the finger landed -- offset
+     * from the anchor is the right-stick deflection (full at ~1.2 unit),
+     * returning to the anchor stops the turn, lifting zeroes it. The
+     * fixed camera stick is untouched and wins while held. */
+    private boolean swipeLook(MotionEvent e) {
+        if (state != STATE_GAME || owned(OWN_CAMERA)) return false;
+        for (int i = 0; i < e.getPointerCount(); i++) {
+            Integer h = owner.get(e.getPointerId(i));
+            float[] st = emptyStart.get(e.getPointerId(i));
+            if (h == null || h != OWN_EMPTY || st == null) continue;
+            float dx = (e.getX(i) - st[0]) / (unit * 1.2f);
+            float dy = (e.getY(i) - st[1]) / (unit * 1.2f);
+            float m = (float) Math.hypot(dx, dy);
+            if (m > 1) { dx /= m; dy /= m; }
+            if (m < 0.08f) { dx = 0; dy = 0; }
+            if (dx != rx || -dy != ry) {
+                rx = dx; ry = -dy;
+                if (!swipeLogged && (rx != 0 || ry != 0)) {
+                    swipeLogged = true;
+                    log("swipe-look-v1 active (empty-area drag = camera)");
+                }
+                return true;
+            }
+            return false;
+        }
+        return false;
     }
 
     private boolean moveSticks(MotionEvent e) {

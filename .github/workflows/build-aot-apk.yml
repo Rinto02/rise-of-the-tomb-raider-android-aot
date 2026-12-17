@@ -256,10 +256,17 @@ jobs:
           done
           # a6xx-conservative-v1 is libmain19 ONLY (modern backend and
           # 7xx/8xx settings untouched), so it must be absent from libmain.
-          grep -m1 -F '[gfx-proof] a6xx-conservative-v2 robust=on tbdr=0 rp-opt=0 implicit-flush=0 eds=0 gpu=%s' /tmp/libmain19.strings
+          grep -m1 -F '[gfx-proof] a6xx-conservative-v3 robust=on tbdr=0 rp-opt=0 implicit-flush=0 full-no-iflush=1 eds=0 gpu=%s' /tmp/libmain19.strings
           grep -m1 -F 'dxvk-stage-v1 omset=%llu/%llu omsetuav=%llu/%llu cs-submit=%llu hp-flush=%llu' /tmp/libmain19.strings
+          grep -m1 -F 'dxvk-stage-v2 upd=%llu/%llu upd1=%llu/%llu' /tmp/libmain19.strings
+          grep -m1 -F '[freeze] host tid %s %s state=%c wchan=%s' /tmp/libmain19.strings
           grep -m1 -F 'gfx-perf-v2 live tbdr=' /tmp/libmain19.strings
-          ! grep -q -F 'a6xx-conservative-v2' /tmp/libmain.strings
+          ! grep -q -F 'a6xx-conservative-v3' /tmp/libmain.strings
+          # issues #6/#7/#8: DLC answer, swipe-look, save export in dex+both libs
+          grep -m1 -F 'dlc-installed-v1 %s appid=%u -> %d' /tmp/libmain.strings
+          grep -m1 -F 'dlc-installed-v1 %s appid=%u -> %d' /tmp/libmain19.strings
+          grep -m1 -F 'swipe-look-v1 active' /tmp/dex.strings
+          grep -m1 -F 'rottr-saves-' /tmp/dex.strings
           # winfg-proof-v1 (S24 Ultra System): sparse gate/ACTIVE proof +
           # R32F luma-nearest fallback in BOTH game libraries.
           for s in /tmp/libmain.strings /tmp/libmain19.strings; do

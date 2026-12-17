@@ -1006,14 +1006,14 @@ replace("src/d3d11/d3d11_context_imm.cpp",
 replace("src/d3d11/d3d11_context_imm.cpp",
         "    FlushImplicit(FALSE);\n\n"
         "    D3D11DeviceContext::UpdateSubresource(",
-        "    { static int f = -1; if (f < 0) { const char* e = getenv(\"HP_DXVK_FULL_NO_IFLUSH\"); f = (e && atoi(e) != 0) ? 1 : 0; }\n"
-        "      if (!f) FlushImplicit(FALSE); }\n\n"
+        "    hp_dxvk_note(6); { static int f = -1; if (f < 0) { const char* e = getenv(\"HP_DXVK_FULL_NO_IFLUSH\"); f = (e && atoi(e) != 0) ? 1 : 0; }\n"
+        "      if (!f) FlushImplicit(FALSE); } hp_dxvk_note(7);\n\n"
         "    D3D11DeviceContext::UpdateSubresource(")
 replace("src/d3d11/d3d11_context_imm.cpp",
         "    FlushImplicit(FALSE);\n\n"
         "    D3D11DeviceContext::UpdateSubresource1(",
-        "    { static int f = -1; if (f < 0) { const char* e = getenv(\"HP_DXVK_FULL_NO_IFLUSH\"); f = (e && atoi(e) != 0) ? 1 : 0; }\n"
-        "      if (!f) FlushImplicit(FALSE); }\n\n"
+        "    hp_dxvk_note(9); { static int f = -1; if (f < 0) { const char* e = getenv(\"HP_DXVK_FULL_NO_IFLUSH\"); f = (e && atoi(e) != 0) ? 1 : 0; }\n"
+        "      if (!f) FlushImplicit(FALSE); } hp_dxvk_note(10);\n\n"
         "    D3D11DeviceContext::UpdateSubresource1(")
 
 # 1b) Optional FlushImplicit interval override (HP_DXVK_FLUSH_US; default stays MinFlushIntervalUs=750

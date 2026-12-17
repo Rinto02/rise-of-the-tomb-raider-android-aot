@@ -519,8 +519,8 @@ static const char *steam_lang(void)
 }
 static void steam_dlc_diag(const char *what, uint32_t appid, int answer)
 {
-    /* Diagnostic only, once per (call, appid): no DLC is faked or
-     * unlocked, the existing answers are preserved exactly. */
+    /* Once per (call, appid): no DLC content is provided or unlocked
+     * by this shim; see dlc-installed-v1 at the BIsDlcInstalled slot. */
     static uint32_t seen[64];
     static int nseen;
     uint32_t key = appid ^ (what[1] == 'I' && what[2] == 's' && what[3] == 'D' ? 0x80000000u : 0);
@@ -530,7 +530,7 @@ static void steam_dlc_diag(const char *what, uint32_t appid, int answer)
     if (!dup && nseen < 64) seen[nseen++] = key;
     pthread_mutex_unlock(&g_mu);
     if (!dup)
-        w64_log_error("[steam] re2-wiring-v1 %s appid=%u -> %d (diagnostic only, no fake DLC)",
+        w64_log_always("[steam] dlc-installed-v1 %s appid=%u -> %d (content from player's own copy only)",
                       what, appid, answer);
 }
 
@@ -645,7 +645,15 @@ static void method(CPU *c)
     } else if (!strncmp(ifn, "STEAMAPPS_INTERFACE_VERSION", 27) || !strncmp(ifn, "SteamApps", 9)) {
         if (k == 0) r = 1;                                    /* BIsSubscribed */
         else if (k == 6) { r = 1; steam_dlc_diag("BIsSubscribedApp", AU(1), 1); }
-        else if (k == 7) { r = 0; steam_dlc_diag("BIsDlcInstalled", AU(1), 0); }
+        else if (k == 7) { r = 1; steam_dlc_diag("BIsDlcInstalled", AU(1), 1); }
+        /* dlc-installed-v1 (issue #6, device-proven by reporter on
+         * Mali-G720/PanVK): answering 0 made the game warn DLC content
+         * was missing and roll back a save made inside DLC, even though
+         * the DLC files were present in the player's own copy; answering
+         * 1 loaded the save at the exact DLC point. This shim provides
+         * no DLC content -- the player's own game folder decides what
+         * exists -- and BIsSubscribedApp above already answers 1, so
+         * installed=0 was the inconsistent answer. */
         else if (k == 10 || k == 11) r = 0;                   /* GetDLCCount / BGetDLCDataByIndex: consistently no DLC */
         else if (k == 4) r = (uintptr_t)steam_lang();         /* GetCurrentGameLanguage */
         else if (k == 5) r = (uintptr_t)"english,french,italian,german,spanish,dutch,polish,brazilian,russian,japanese,schinese,tchinese,koreana,arabic"; /* GetAvailableGameLanguages */
