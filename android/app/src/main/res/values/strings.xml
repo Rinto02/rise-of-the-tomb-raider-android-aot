@@ -54,6 +54,7 @@
     <string name="setting_camera_stick">Camera Stick (Gameplay): %1$s</string>
     <string name="camera_stick_shown">Shown</string>
     <string name="camera_stick_hidden">Hidden</string>
+    <string name="setting_swipe_sensitivity">Swipe Sensitivity: %1$d%%</string>
     <string name="touch_on">Always On</string>
     <string name="sec_gamepad">Gamepad &amp; Touch Controller</string>
     <string name="setting_gamepad">Gamepad: %1$s</string>
@@ -193,6 +194,7 @@ Community Port · Not affiliated with Square Enix or Eidos-Montréal</string>
     <string name="label_hud">HUD</string>
     <string name="label_touch">Touch Controls</string>
     <string name="label_camera_stick">Camera Stick (Gameplay)</string>
+    <string name="label_swipe_sensitivity">Swipe Sensitivity</string>
     <string name="label_gamepad">Gamepad</string>
     <string name="label_popup">Gamepad Popup</string>
     <string name="label_clear_cache">Clear AOT Cache</string>

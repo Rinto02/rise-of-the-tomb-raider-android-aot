@@ -101,6 +101,23 @@ public class PadView extends View {
     static final String PREF_PAD_OPACITY = "pad_opacity"; // 20..100 %
     static final String PREF_NATIVE_SCALE = "native_touch_v1_scale"; // 80..120 %
     static final String PREF_HIDE_CAMERA = "hide_camera_stick";
+    // swipe-sensitivity-v1 (issue #7): percent, 25..200, default 100.
+    // Scales swipe-look output only; the camera stick is untouched.
+    static final String PREF_SWIPE_SENSITIVITY = "swipe_sensitivity";
+    static final int SWIPE_SENS_MIN = 25, SWIPE_SENS_MAX = 200, SWIPE_SENS_DEFAULT = 100;
+
+    static int clampSwipeSensitivity(int percent) {
+        return Math.max(SWIPE_SENS_MIN, Math.min(SWIPE_SENS_MAX, percent));
+    }
+
+    /** Saved sensitivity percent; a corrupt/wrong-typed pref is 100. */
+    static int swipeSensitivityPercent(SharedPreferences p) {
+        try {
+            return clampSwipeSensitivity(p.getInt(PREF_SWIPE_SENSITIVITY, SWIPE_SENS_DEFAULT));
+        } catch (Exception e) {
+            return SWIPE_SENS_DEFAULT;
+        }
+    }
     // touch-editor-v1: one float pair per moved control,
     // native_touch_v2_pos_<id>_x / _y, centre as a fraction of the
     // view width/height (0..1). Absent id = fixed default position.
@@ -194,6 +211,7 @@ public class PadView extends View {
         if (weaponOpen) { weaponOpen = false; log("weapon bar auto-hide"); invalidate(); }
     };
     private final Runnable pulseClear = () -> { pulseBits = 0; recompute(); };
+    private float swipeSensitivity = 1f; // swipe-sensitivity-v1 factor
     private float swipeVx, swipeVy, swipeLastX, swipeLastY;
     private long swipeLastMoveMs;
     private final Runnable swipeDecay = new Runnable() {
@@ -455,7 +473,8 @@ public class PadView extends View {
         boolean hideCam = false;
         try { hideCam = p.getBoolean(PREF_HIDE_CAMERA, false); } catch (Exception ignored) { }
         return "touch-editor-v1 custom=" + (count > 0 ? 1 : 0) + " count=" + count
-                + " tabs=game,aim,weapon,nav swipe-look-v2 hide_camera=" + (hideCam ? 1 : 0);
+                + " tabs=game,aim,weapon,nav swipe-look-v2 hide_camera=" + (hideCam ? 1 : 0)
+                + " swipe_sensitivity=" + swipeSensitivityPercent(p);
     }
 
     static void clearSavedPositions(SharedPreferences.Editor e) {
@@ -477,6 +496,7 @@ public class PadView extends View {
             opacity = Math.max(0.2f, Math.min(1f, p.getInt(PREF_PAD_OPACITY, 100) / 100f));
             scale = Math.max(0.80f, Math.min(1.20f, p.getInt(PREF_NATIVE_SCALE, 100) / 100f));
             hideCameraStick = p.getBoolean(PREF_HIDE_CAMERA, false);
+            swipeSensitivity = swipeSensitivityPercent(p) / 100f;
         } catch (Exception e) {
             Log.w("ROTTRRecomp", "[touch] touch-editor-v1 CORRUPT scale/opacity (" + e + "), fallback=defaults");
             opacity = 1f; scale = 1f;
@@ -1309,7 +1329,10 @@ public class PadView extends View {
                 px = x; py = y; pt = t;
             }
             swipeLastX = px; swipeLastY = py; swipeLastMoveMs = e.getEventTime();
-            float nx = swipeAxis(swipeVx), ny = -swipeAxis(swipeVy);
+            // swipe-sensitivity-v1: percent scales the turn output
+            // (50 = half speed, 200 = double, capped at full stick).
+            float nx = swipeAxis(swipeVx) * swipeSensitivity;
+            float ny = -swipeAxis(swipeVy) * swipeSensitivity;
             float m = (float) Math.hypot(nx, ny);
             if (m > 1) { nx /= m; ny /= m; }
             handler.removeCallbacks(swipeDecay);
@@ -1318,7 +1341,8 @@ public class PadView extends View {
                 rx = nx; ry = ny;
                 if (!swipeLogged && (rx != 0 || ry != 0)) {
                     swipeLogged = true;
-                    log("swipe-look-v2 active gain=sqrt/8 deadzone=0.15 hide_camera=" + (hideCameraStick ? 1 : 0));
+                    log("swipe-look-v2 active gain=sqrt/8 deadzone=0.15 hide_camera=" + (hideCameraStick ? 1 : 0)
+                            + " swipe_sensitivity=" + Math.round(swipeSensitivity * 100));
                 }
                 return true;
             }

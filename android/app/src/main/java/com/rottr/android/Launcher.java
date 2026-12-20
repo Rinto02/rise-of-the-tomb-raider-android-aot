@@ -122,7 +122,7 @@ public class Launcher extends Activity {
     private View padEditorRoot;
     private int confirmKeyDown, stickDir, lastNavDir;
     private long lastNavTime;
-    private IceRow presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, cameraStickBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn, exportSavesBtn;
+    private IceRow presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, cameraStickBtn, swipeSensBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn, exportSavesBtn;
     private IceRow gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn;
     private InputManager inputManager;
     private final InputManager.InputDeviceListener gamepadListener = new InputManager.InputDeviceListener() {
@@ -447,6 +447,14 @@ public class Launcher extends Activity {
         }
         updateGamepadButton();
 
+        if (swipeSensBtn != null) {
+            int sens = PadView.swipeSensitivityPercent(p);
+            swipeSensBtn.setText(getString(R.string.setting_swipe_sensitivity, sens));
+            swipeSensBtn.valueText = sens + "%";
+            swipeSensBtn.sliderPercent = sens;
+            swipeSensBtn.liveValue = true;
+        }
+
         drvBtn.setText(getString(R.string.setting_driver, driverLabel(p)));
         drvBtn.valueText = driverLabel(p);
         VulkanDriverManager.CustomDriver selCustom = VulkanDriverManager.findSelected(this, p);
@@ -455,7 +463,11 @@ public class Launcher extends Activity {
         drvBtn.valueSprite = selCustom != null ? null
                 : "turnip".equals(drvMode) ? "val_drv_turnip"
                 : "system".equals(drvMode) ? "val_drv_system" : "val_auto";
-        for (IceRow r : new IceRow[]{presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, cameraStickBtn, padPopupBtn, drvBtn}) {
+        // issue #6: a long custom name ("Custom: PanVK faux123
+        // universal v2.0.0") in wide Noto overlapped the label. Live
+        // launcher-font value + ellipsize in onDraw keeps it clear.
+        drvBtn.liveValue = selCustom != null;
+        for (IceRow r : new IceRow[]{presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, cameraStickBtn, swipeSensBtn, padPopupBtn, drvBtn}) {
             if (r != null) r.invalidate();
         }
         removeDrvBtn.setVisibility(selCustom != null ? View.VISIBLE : View.GONE);
@@ -538,6 +550,22 @@ public class Launcher extends Activity {
         updateSettingButtons();
     }
 
+    /** swipe-sensitivity-v1 (issue #7): persisted percent, snapped to
+     *  5% steps from the slider, 10% steps from pad Left/Right. */
+    private void setSwipeSensitivityPercent(int percent) {
+        int snapped = PadView.clampSwipeSensitivity(Math.round(percent / 5f) * 5);
+        SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+        if (PadView.swipeSensitivityPercent(p) != snapped) {
+            p.edit().putInt(PadView.PREF_SWIPE_SENSITIVITY, snapped).apply();
+        }
+        updateSettingButtons();
+    }
+
+    private void cycleSwipeSensitivity(int dir) {
+        SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+        setSwipeSensitivityPercent(PadView.swipeSensitivityPercent(p) + dir * 10);
+    }
+
     private void cycleDriver(int dir) {
         SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
         List<String> modes = new ArrayList<>();
@@ -614,6 +642,7 @@ public class Launcher extends Activity {
           .append(" re2-wiring-v1 lang=").append(gameLang(p))
           .append(" driver=").append(p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto"))
           .append(" touch=always-on")
+          .append(" swipe_sensitivity=").append(PadView.swipeSensitivityPercent(p))
           .append(" pad_popup=").append(p.getBoolean(PREF_PAD_POPUP, true))
           .append(" core=core-only-v1 load=load-v1 hang=hang-v2\n");
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
@@ -866,7 +895,7 @@ public class Launcher extends Activity {
     private static final int CREAM_DIM = ICE_DIM;
     private static final int CAT_GRAPHICS = 0, CAT_CONTROLS = 1, CAT_OPTIONS = 2;
     private static final int NAV_NONE = 0, NAV_UP = 1, NAV_DOWN = 2, NAV_LEFT = 3, NAV_RIGHT = 4;
-    private static final int MODE_NONE = 0, MODE_CHEV = 1, MODE_ARROW = 2, MODE_TOGGLE = 3, MODE_RIGHT = 4;
+    private static final int MODE_NONE = 0, MODE_CHEV = 1, MODE_ARROW = 2, MODE_TOGGLE = 3, MODE_RIGHT = 4, MODE_SLIDER = 5;
 
     private int px(float design) { return Math.round(design * uiScale); }
 
@@ -982,7 +1011,36 @@ public class Launcher extends Activity {
         // still draws in the launcher font instead of falling back to
         // Noto or reusing a wrong concept sprite.
         boolean liveValue;
+        // MODE_SLIDER (swipe sensitivity): percent + drawn track bounds
+        // so touch maps onto exactly what is painted.
+        int sliderPercent = PadView.SWIPE_SENS_DEFAULT;
+        private int sliderTrackLeft, sliderTrackRight;
         IceRow() { super(Launcher.this); }
+
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            if (mode != MODE_SLIDER) return super.onTouchEvent(e);
+            int action = e.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) {
+                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                int left = sliderTrackLeft > 0 ? sliderTrackLeft : px(560);
+                int right = sliderTrackRight > left ? sliderTrackRight : getWidth() - px(150);
+                float f = Math.max(0f, Math.min(1f, (e.getX() - left) / (float) (right - left)));
+                setSwipeSensitivityPercent(Math.round(PadView.SWIPE_SENS_MIN
+                        + f * (PadView.SWIPE_SENS_MAX - PadView.SWIPE_SENS_MIN)));
+                setFocused(this, true);
+                return true;
+            }
+            if (action == MotionEvent.ACTION_UP) {
+                playIceTap();
+                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+                return true;
+            }
+            if (action == MotionEvent.ACTION_CANCEL) {
+                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+                return true;
+            }
+            return true;
+        }
 
         @Override public boolean performClick() {
             if (!isEnabled()) return false;
@@ -1008,14 +1066,29 @@ public class Launcher extends Activity {
             }
             int labelX = px(142);
             int labelEnd = labelX;
+            // issue #6: long labels ("Importar Driver Vulkan
+            // (.zip / .so)") ran off the row edge. Cap the label to
+            // the space its mode leaves, shrink, then ellipsize --
+            // the closing parenthesis always stays inside the row.
+            int labelMax = mode == MODE_SLIDER ? px(430)
+                    : mode == MODE_TOGGLE ? w - labelX - px(190)
+                    : mode == MODE_ARROW ? w - labelX - px(110)
+                    : mode == MODE_CHEV || mode == MODE_RIGHT ? w - labelX - px(340)
+                    : w - labelX - px(38);
             android.graphics.Bitmap lbl = fontLauncher == null && enSprites ? ice(labelSprite) : null;
             if (fontLauncher != null && !displayLabel(this).isEmpty()) {
                 String label = displayLabel(this);
                 Paint t = launcherPaint(menuRow ? 80 : 70, focused ? Color.WHITE : ICE);
                 if (!isEnabled()) t.setAlpha(140);
                 t.setShadowLayer(px(6), 0, 0, Color.argb(focused ? 160 : 70, 70, 200, 255));
-                drawLauncherText(cv, label, labelX, cy, t);
-                labelEnd += (int) t.measureText(label);
+                while (t.getTextSize() > px(40) && t.measureText(label) > labelMax) {
+                    t.setTextSize(t.getTextSize() - px(2));
+                }
+                CharSequence shown = android.text.TextUtils.ellipsize(label,
+                        new android.text.TextPaint(t), Math.max(labelMax, px(60)),
+                        android.text.TextUtils.TruncateAt.END);
+                drawLauncherText(cv, shown.toString(), labelX, cy, t);
+                labelEnd += (int) t.measureText(shown.toString());
             } else if (lbl != null) {
                 labelEnd += drawSprite(cv, lbl, labelX, cy, p);
             } else if (!labelText.isEmpty()) {
@@ -1025,8 +1098,14 @@ public class Launcher extends Activity {
                 t.setColor(focused ? Color.WHITE : ICE);
                 if (!isEnabled()) t.setAlpha(140);
                 t.setShadowLayer(px(6), 0, 0, Color.argb(focused ? 160 : 70, 70, 200, 255));
-                drawCentredText(cv, labelText, labelX, cy, t);
-                labelEnd += (int) t.measureText(labelText);
+                while (t.getTextSize() > px(28) && t.measureText(labelText) > labelMax) {
+                    t.setTextSize(t.getTextSize() - px(2));
+                }
+                CharSequence shown = android.text.TextUtils.ellipsize(labelText,
+                        new android.text.TextPaint(t), Math.max(labelMax, px(60)),
+                        android.text.TextUtils.TruncateAt.END);
+                drawCentredText(cv, shown.toString(), labelX, cy, t);
+                labelEnd += (int) t.measureText(shown.toString());
             }
             if (mode == MODE_ARROW) {
                 android.graphics.Bitmap a = ice("arrow_r");
@@ -1047,6 +1126,39 @@ public class Launcher extends Activity {
                 CharSequence s = android.text.TextUtils.ellipsize(valueText, new android.text.TextPaint(t),
                         Math.max(avail, px(60)), android.text.TextUtils.TruncateAt.END);
                 drawCentredText(cv, s.toString(), w - px(42) - t.measureText(s.toString()), cy, t);
+            } else if (mode == MODE_SLIDER) {
+                // swipe-sensitivity-v1: track + knob + percent. Touch
+                // (onTouchEvent) and pad Left/Right both set the same
+                // persisted percent; 100% is the old swipe-look-v2 feel.
+                sliderTrackLeft = labelEnd + px(36);
+                sliderTrackRight = w - px(150);
+                if (sliderTrackRight < sliderTrackLeft + px(80)) {
+                    sliderTrackLeft = Math.max(labelX, sliderTrackRight - px(80));
+                }
+                float f = (PadView.clampSwipeSensitivity(sliderPercent) - PadView.SWIPE_SENS_MIN)
+                        / (float) (PadView.SWIPE_SENS_MAX - PadView.SWIPE_SENS_MIN);
+                int knobX = sliderTrackLeft + Math.round(f * (sliderTrackRight - sliderTrackLeft));
+                Paint track = new Paint(Paint.ANTI_ALIAS_FLAG);
+                track.setStrokeCap(Paint.Cap.ROUND);
+                track.setStrokeWidth(px(10));
+                track.setColor(Color.argb(110, 150, 190, 215));
+                cv.drawLine(sliderTrackLeft, cy, sliderTrackRight, cy, track);
+                track.setColor(CYAN);
+                cv.drawLine(sliderTrackLeft, cy, knobX, cy, track);
+                Paint knob = new Paint(Paint.ANTI_ALIAS_FLAG);
+                knob.setColor(focused ? Color.WHITE : ICE);
+                knob.setShadowLayer(px(6), 0, 0, Color.argb(160, 70, 200, 255));
+                cv.drawCircle(knobX, cy, px(17), knob);
+                Paint t = fontLauncher != null
+                        ? launcherPaint(62, Color.rgb(205, 232, 245))
+                        : new Paint(Paint.ANTI_ALIAS_FLAG);
+                if (fontLauncher == null) {
+                    t.setTypeface(font(true));
+                    t.setTextSize(px(41));
+                    t.setColor(Color.rgb(205, 232, 245));
+                }
+                if (fontLauncher != null) drawLauncherText(cv, valueText, w - px(128), cy, t);
+                else drawCentredText(cv, valueText, w - px(128), cy, t);
             } else if (mode == MODE_CHEV) {
                 boolean tekoValue = fontLauncher != null && (valueSprite != null || liveValue) && !valueText.isEmpty();
                 android.graphics.Bitmap v = !tekoValue && !liveValue && enSprites ? ice(valueSprite) : null;
@@ -1059,15 +1171,22 @@ public class Launcher extends Activity {
                 }
                 if (!isEnabled()) t.setAlpha(140);
                 int valueW;
+                String shownValue = valueText;
                 if (v != null) {
                     valueW = px(v.getWidth());
                 } else {
-                    // Live value (custom driver, translated): shrink to fit.
+                    // Live value (custom driver, translated): shrink to
+                    // fit, then ellipsize (issue #6: the shrink floor
+                    // alone let a long custom driver name overlap the
+                    // "Driver Vulkan" label).
                     float avail = w - labelEnd - px(190);
                     while (t.getTextSize() > px(24) && t.measureText(valueText) > avail) {
                         t.setTextSize(t.getTextSize() - px(2));
                     }
-                    valueW = (int) t.measureText(valueText);
+                    shownValue = android.text.TextUtils.ellipsize(valueText,
+                            new android.text.TextPaint(t), Math.max(avail, px(60)),
+                            android.text.TextUtils.TruncateAt.END).toString();
+                    valueW = (int) t.measureText(shownValue);
                 }
                 android.graphics.Bitmap cl = ice("chev_l"), cr = ice("chev_r");
                 int chevW = px(30);
@@ -1076,8 +1195,8 @@ public class Launcher extends Activity {
                 if (!focused && isEnabled()) cp.setAlpha(175);
                 drawChevron(cv, cl, x, cy, cp);
                 if (v != null) drawSprite(cv, v, x + chevW + px(18), cy, p);
-                else if (tekoValue) drawLauncherText(cv, valueText, x + chevW + px(18), cy, t);
-                else drawCentredText(cv, valueText, x + chevW + px(18), cy, t);
+                else if (tekoValue) drawLauncherText(cv, shownValue, x + chevW + px(18), cy, t);
+                else drawCentredText(cv, shownValue, x + chevW + px(18), cy, t);
                 drawChevron(cv, cr, x + chevW + px(18) + valueW + px(18), cy, cp);
             }
         }
@@ -1767,6 +1886,12 @@ public class Launcher extends Activity {
         });
         touchBtn = featureButton(0, v -> showStatus(getString(R.string.setting_touch, getString(R.string.touch_on))));
         cameraStickBtn = featureButton(0, v -> togglePref(PadView.PREF_HIDE_CAMERA, false));
+        // Tap/A steps +10% (wraps) for pad users; touch drags the slider.
+        swipeSensBtn = featureButton(0, v -> {
+            int cur = PadView.swipeSensitivityPercent(getSharedPreferences(PREFS, MODE_PRIVATE));
+            setSwipeSensitivityPercent(cur >= PadView.SWIPE_SENS_MAX
+                    ? PadView.SWIPE_SENS_MIN : cur + 10);
+        });
         gamepadBtn = featureButton(0, v -> {
             updateGamepadButton();
             List<InputDevice> pads = PadView.realGamepads();
@@ -1792,6 +1917,7 @@ public class Launcher extends Activity {
                     .remove(PadView.PREF_NATIVE_SCALE)
                     .remove(PadView.PREF_PAD_OPACITY)
                     .remove(PadView.PREF_HIDE_CAMERA)
+                    .remove(PadView.PREF_SWIPE_SENSITIVITY)
                     .putBoolean(PREF_PAD_POPUP, true)
                     .apply();
             updateSettingButtons();
@@ -1833,6 +1959,7 @@ public class Launcher extends Activity {
         setupRow(hudBtn, "ic_hud", "lbl_hud", R.string.label_hud, MODE_CHEV);
         setupRow(touchBtn, "ic_touch", "lbl_touch", R.string.label_touch, MODE_CHEV);
         setupRow(cameraStickBtn, "ic_touch", null, R.string.label_camera_stick, MODE_TOGGLE);
+        setupRow(swipeSensBtn, "ic_touch", null, R.string.label_swipe_sensitivity, MODE_SLIDER);
         setupRow(gamepadBtn, "ic_pad2", "lbl_gamepad", R.string.label_gamepad, MODE_RIGHT);
         setupRow(padCustomizeBtn, "ic_wrench", "lbl_customize", 0, MODE_ARROW);
         setupRow(padPopupBtn, "ic_popup", "lbl_popup", R.string.label_popup, MODE_TOGGLE);
@@ -1881,6 +2008,7 @@ public class Launcher extends Activity {
         LinearLayout pageControls = categoryPage();
         addFeature(pageControls, touchBtn, 96, 10);
         addFeature(pageControls, cameraStickBtn, 96, 10);
+        addFeature(pageControls, swipeSensBtn, 96, 10);
         // Dynamic only: real connected pad name(s) or none, never a fake pad.
         addFeature(pageControls, gamepadBtn, 96, 10);
         addFeature(pageControls, padCustomizeBtn, 96, 10);
@@ -1918,9 +2046,11 @@ public class Launcher extends Activity {
             aboutHdr.setText(R.string.sec_about);
             aboutHdr.setTextColor(ICE);
             aboutHdr.setTypeface(fontLauncher != null ? fontLauncher : font(true));
-            aboutHdr.setIncludeFontPadding(false);
+            // issue #6: "Sobre" was cut off -- Teko needs its font
+            // padding, and the page needs bottom scroll room below.
+            aboutHdr.setIncludeFontPadding(true);
             aboutHdr.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(fontLauncher != null ? 72 : 46));
-            aboutHdr.setPadding(px(8), px(26), 0, px(6));
+            aboutHdr.setPadding(px(8), px(26), 0, px(10));
             pageOptions.addView(aboutHdr);
         }
         pageOptions.addView(locationView);
@@ -1930,7 +2060,7 @@ public class Launcher extends Activity {
         aboutView.setTextColor(CREAM_DIM);
         aboutView.setTypeface(font(false));
         aboutView.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(32));
-        aboutView.setPadding(px(8), px(8), px(8), px(18));
+        aboutView.setPadding(px(8), px(8), px(8), px(28));
         pageOptions.addView(aboutView);
         repoBtn = featureButton(R.string.btn_repo, v -> {
             try {
@@ -1941,6 +2071,11 @@ public class Launcher extends Activity {
         setupRow(repoBtn, "ic_info", "lbl_repo", R.string.label_repo, MODE_RIGHT);
         repoBtn.valueText = "github.com/Rinto02";
         addFeature(pageOptions, repoBtn, 100, 10);
+        // issue #6: bottom scroll room so the About block and the
+        // last row can scroll fully clear of the hints strip.
+        pageOptions.setPadding(0, 0, 0, px(72));
+        pageGfx.setPadding(0, 0, 0, px(32));
+        pageControls.setPadding(0, 0, 0, px(32));
 
         // Left/right on the pad steps these rows; a tap/A is one step
         // forward, exactly as the old buttons behaved.
@@ -1958,12 +2093,13 @@ public class Launcher extends Activity {
         cyclers.put(drvBtn, this::cycleDriver);
         cyclers.put(padPopupBtn, d -> togglePref(PREF_PAD_POPUP, true));
         cyclers.put(cameraStickBtn, d -> togglePref(PadView.PREF_HIDE_CAMERA, false));
+        cyclers.put(swipeSensBtn, this::cycleSwipeSensitivity);
 
         // Focus order, exactly the rows above. Disabled/hidden rows
         // (empty cache, no custom driver) are skipped live.
         pageButtons.add(new ArrayList<>(java.util.Arrays.asList(presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, drvBtn, hudBtn)));
         pageButtons.add(new ArrayList<>(java.util.Arrays.asList(
-                touchBtn, cameraStickBtn, gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn)));
+                touchBtn, cameraStickBtn, swipeSensBtn, gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn)));
         List<Button> optionRows = new ArrayList<>(java.util.Arrays.asList(
                 langBtn, importBtn, packBtn, importDrvBtn, removeDrvBtn));
         if (clearJitBtn != null) optionRows.add(clearJitBtn);
