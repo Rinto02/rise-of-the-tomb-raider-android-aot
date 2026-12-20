@@ -259,7 +259,15 @@ jobs:
           grep -m1 -F '[gfx-proof] a6xx-conservative-v4 robust=on tbdr=0 rp-opt=0 implicit-flush=0 full-no-iflush=1 eds=0 async=0 gpu=%s' /tmp/libmain19.strings
           grep -m1 -F 'dxvk-stage-v1 omset=%llu/%llu omsetuav=%llu/%llu cs-submit=%llu hp-flush=%llu' /tmp/libmain19.strings
           grep -m1 -F 'dxvk-stage-v2 upd=%llu/%llu upd1=%llu/%llu' /tmp/libmain19.strings
-          grep -m1 -F '[freeze] host tid %s %s state=%c wchan=%s' /tmp/libmain19.strings
+          grep -m1 -F '[freeze] host tid %s %s state=%c wchan=%s syscall=%s' /tmp/libmain19.strings
+          # a6xx-waitlog-v1 (issues #1/#17 diagnostic): present enter/exit
+          # timing in both libs, armed+stage-v3+kgsl in libmain19.
+          grep -m1 -F '[waitlog] a6xx-waitlog-v1 present-enter #%lu' /tmp/libmain.strings
+          grep -m1 -F '[waitlog] a6xx-waitlog-v1 present-enter #%lu' /tmp/libmain19.strings
+          grep -m1 -F '[waitlog] a6xx-waitlog-v1 present-exit #%lu' /tmp/libmain19.strings
+          grep -m1 -F '[waitlog] a6xx-waitlog-v1 armed gpu=%s driver=%s' /tmp/libmain19.strings
+          grep -m1 -F '[freeze] dxvk-stage-v3 present-enter=%llu present-exit=%llu' /tmp/libmain19.strings
+          grep -m1 -F '[freeze] a6xx-waitlog-v1 kgsl busy=%s' /tmp/libmain19.strings
           grep -m1 -F 'gfx-perf-v2 live tbdr=' /tmp/libmain19.strings
           ! grep -q -F 'a6xx-conservative-v4' /tmp/libmain.strings
           # issues #6/#7/#8: DLC answer, swipe-look, save export in dex+both libs

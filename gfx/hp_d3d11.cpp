@@ -31,6 +31,7 @@ void* hp_wsi_window_handle(void);
 void hp_wsi_present_begin(void);
 void hp_wsi_present_end(void);
 void w64_sem_release(uint64_t h);
+void hp_dxvk_note(int i);   /* runtime/src/core.c dxvk-stage counters (8=present enter, 11=present exit) */
 int w64_native_image(uint64_t va);   // runtime/src/native_call.c: libmain + DXVK libraries
 extern unsigned long long g_perf_hle, g_perf_com_fast, g_perf_com_generic;
 }
@@ -825,6 +826,32 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
      * dxvk = submit+acquire+frame-latency GPU wait (backpressure);
      * cpu-record = interval - gate - dxvk - pace (guest AOT + HLE + DXVK
      * recording + render-thread waits). One [perf] line per 10 s. */
+    /* a6xx-waitlog-v1 (issue #1 CI66, also #17; DIAGNOSTIC, logging only,
+     * default-on, no behaviour change): CI66 proved present #6 returns
+     * DEVICE_RESET (0x887a0007) on Adreno 650 and then presenting stops
+     * with CPU/GPU idle, but the log could not say how long each early
+     * Present took, which segment (surface gate vs DXVK submit/acquire/
+     * frame-latency fence wait vs pacer) ate the time, or whether a
+     * later Present was entered and never returned. Enter/exit pairs for
+     * the first 64 presents (flushed per line, so a present that never
+     * returns leaves its enter line as the last word), a timing line for
+     * those plus any present whose DXVK segment takes >=250 ms (capped)
+     * or returns an error, and stage counters 8/11 for the freeze dump
+     * (enter>exit = blocked inside Present itself). Bounded: <=~170
+     * lines in a healthy session, none after present 64 unless slow/bad. */
+    static unsigned long waitlog_seq = 0;
+    static uint64_t waitlog_prev3 = 0;
+    static unsigned waitlog_slow = 0, waitlog_err = 0;
+    const int waitlog_test = (flags & DXGI_PRESENT_TEST) != 0;
+    const unsigned long wseq = waitlog_test ? 0 : ++waitlog_seq;
+    if (!waitlog_test) {
+        hp_dxvk_note(8);
+        if (wseq <= 64)
+            w64_log_always("[waitlog] a6xx-waitlog-v1 present-enter #%lu kind=%d sync=%u flags=%#x driver-mode=%s driver-name=%s",
+                           wseq, kind, sync, flags,
+                           getenv("ROTTR_VK_DRIVER") ? getenv("ROTTR_VK_DRIVER") : "?",
+                           getenv("ROTTR_VK_DRIVER_NAME") ? getenv("ROTTR_VK_DRIVER_NAME") : "-");
+    }
     uint64_t pf0 = mono_ns();
     hp_wsi_present_begin();
     uint64_t pf1 = mono_ns();
@@ -835,8 +862,17 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
         hr = reinterpret_cast<HRESULT (*)(void*, UINT, UINT)>(fn)(self, sync, flags);
     hp_wsi_present_end();
     uint64_t pf2 = mono_ns();
+    if (!waitlog_test) hp_dxvk_note(11);
     if (!(flags & DXGI_PRESENT_TEST)) pace_frame_if_capped();
     uint64_t pf3 = mono_ns();
+    if (!waitlog_test) {
+        const double dxvk_ms = (pf2 - pf1) / 1e6;
+        if (wseq <= 64 || (hr != S_OK && waitlog_err++ < 40) || (dxvk_ms >= 250.0 && waitlog_slow++ < 40))
+            w64_log_always("[waitlog] a6xx-waitlog-v1 present-exit #%lu hr=%#x gate=%.2fms dxvk=%.2fms pace=%.2fms since-prev=%.2fms sync=%u flags=%#x",
+                           wseq, unsigned(hr), (pf1 - pf0) / 1e6, dxvk_ms, (pf3 - pf2) / 1e6,
+                           waitlog_prev3 ? (pf3 - waitlog_prev3) / 1e6 : 0.0, sync, flags);
+        waitlog_prev3 = pf3;
+    }
     if (w64_log_enabled() && !(flags & DXGI_PRESENT_TEST)) { /* loggers-off-v1: no perf aggregation */
         static uint64_t prev3, win0, s_int, s_gate, s_dxvk, s_pace, m_int, m_dxvk;
         static unsigned frames;
@@ -935,7 +971,7 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
                 sc->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&dev));
                 if (dev) reason = dev->GetDeviceRemovedReason();
             }
-            w64_log_always("[gfx-proof] device-reset-v1 present=#%lu hr=%#x removed-reason=%#x sc=%p dev=%p sync=%u flags=%#x", n, unsigned(hr), unsigned(reason), (void*)sc, (void*)dev, sync, flags);
+            w64_log_always("[gfx-proof] device-reset-v1 present=#%lu hr=%#x removed-reason=%#x sc=%p dev=%p sync=%u flags=%#x dxvk-ms=%.2f gate-ms=%.2f driver-mode=%s driver-name=%s", n, unsigned(hr), unsigned(reason), (void*)sc, (void*)dev, sync, flags, (pf2 - pf1) / 1e6, (pf1 - pf0) / 1e6, getenv("ROTTR_VK_DRIVER") ? getenv("ROTTR_VK_DRIVER") : "?", getenv("ROTTR_VK_DRIVER_NAME") ? getenv("ROTTR_VK_DRIVER_NAME") : "-");
             if (dev) dev->Release(); if (sc) sc->Release();
           } }
         IDXGISwapChain2* sc2 = nullptr;
