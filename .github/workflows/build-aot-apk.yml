@@ -280,6 +280,14 @@ jobs:
           grep -m1 -F '[gfx-proof] device-reset-v1 present=#%lu' /tmp/libmain.strings
           grep -m1 -F '[gfx-proof] device-reset-v1 present=#%lu' /tmp/libmain19.strings
           grep -m1 -F 'rottr-saves-' /tmp/dex.strings
+          # g925 startup diagnostic (issues #11/#15): stage/op markers must
+          # be compiled into both game libraries and the Java launcher
+          # stages into dex.
+          grep -m1 -F '[g925-stage]' /tmp/libmain.strings
+          grep -m1 -F '[g925-op]' /tmp/libmain.strings
+          grep -m1 -F '[g925-stage]' /tmp/libmain19.strings
+          grep -m1 -F '[g925-op]' /tmp/libmain19.strings
+          grep -m1 -F '[g925-stage]' /tmp/dex.strings
           # winfg-proof-v1 (S24 Ultra System): sparse gate/ACTIVE proof +
           # R32F luma-nearest fallback in BOTH game libraries.
           for s in /tmp/libmain.strings /tmp/libmain19.strings; do

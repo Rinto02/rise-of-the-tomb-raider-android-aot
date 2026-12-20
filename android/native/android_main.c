@@ -119,9 +119,17 @@ static void on_fault(int sig, siginfo_t *si, void *uc)
     if (hpc) gva = w64_jit_lookup_host_pc((size_t)(uintptr_t)hpc, &goff);
 #endif
     { extern void w64_log_set_force(int); w64_log_set_force(1); }
-    w64_log("[CRASH] signal %d addr=%p host_pc=%p (%s in %s) lr=%#llx sp=%#llx guest_fn=%#llx+%#zx last_hostfn=%s",
-            sig, si ? si->si_addr : NULL, hpc, hsym, hobj, lr, sp,
-            (unsigned long long)gva, goff, w64_current_hostfn());
+    /* g925 diagnostic: stage= names the last startup milestone reached,
+     * si_code separates e.g. SEGV_MAPERR (1, unmapped) from SEGV_ACCERR
+     * (2, protection), and last_op is this thread's last copy/alloc
+     * snapshot -- completed=0 faults inside that call, completed=1 means
+     * it returned (last_hostfn alone never proved either). */
+    { char op[384];
+      w64_g925_format_last_op(op, sizeof op);
+      w64_log("[CRASH] stage=%s stage_seq=%u signal %d si_code=%d addr=%p host_pc=%p (%s in %s) lr=%#llx sp=%#llx guest_fn=%#llx+%#zx last_hostfn=%s last_op={%s}",
+              w64_g925_last_stage(), w64_g925_stage_seq(),
+              sig, si ? si->si_code : 0, si ? si->si_addr : NULL, hpc, hsym, hobj, lr, sp,
+              (unsigned long long)gva, goff, w64_current_hostfn(), op); }
 #ifdef W64_LAZY_JIT
     { void w64_jit_sync_fault(CPU *c); if (w64_teb) w64_jit_sync_fault(w64_cpu()); }
 #endif
@@ -155,7 +163,9 @@ static int g_rc = -1;
 static void *game_thread(void *arg)
 {
     (void)arg;
-    if (w64_load(w64_gamedir)) { w64_log("[android] cannot load the game from %s", w64_gamedir); g_rc = 2; return NULL; }
+    w64_g925_stage("game-thread-start");
+    if (w64_load(w64_gamedir)) { w64_g925_stage("w64-load-failed"); w64_log("[android] cannot load the game from %s", w64_gamedir); g_rc = 2; return NULL; }
+    w64_g925_stage("w64-load-returned");
     g_rc = w64_run_entry();
     { extern void w64_log_always(const char*, ...); w64_log_always("[gfx-proof] adreno660-v1 game returned %d", g_rc); }
     w64_shutdown(g_rc);
@@ -808,6 +818,19 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     mkdir(w64_userdir, 0777);
     { extern void rottr_reg_defaults(void); rottr_reg_defaults(); } /* real registry.dat, now that userdir is known */
     session_init();   /* crash.txt = no-crash for THIS session, before anything can fault */
+    /* g925 diagnostic: open runtime.log before the first [g925-stage] line
+     * (driver/SDL stages used to predate W64_LOGFILE and only reached
+     * logcat/stderr, never the exported log). Append with separator instead
+     * of unlink: keep the previous launch. */
+    {
+        char logp[1200];
+        snprintf(logp, sizeof logp, "%s/runtime.log", w64_userdir);
+        FILE *lf = fopen(logp, "a");
+        if (lf) { fputs("===== launch =====\n", lf); fclose(lf); }
+        setenv("W64_LOGFILE", logp, 0);
+    }
+    { char d[128]; snprintf(d, sizeof d, "session=%s", g_session);
+      w64_g925_stage_detail("sdl-main-enter", d); }
     /* dxvk-modern-v1: 3.2.1 has no DXVK_STATE_CACHE_PATH (that was
      * 1.9); its shader cache is DXVK_SHADER_CACHE_PATH, set by Java
      * to the versioned per-driver dxvk321 namespace. Log level info
@@ -868,17 +891,18 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         sigaction(SIGFPE, &sa, NULL);
         sigaction(SIGABRT, &sa, NULL);
     }
-    char logp[1200];
-    snprintf(logp, sizeof logp, "%s/runtime.log", w64_userdir);
-    /* Append with separator instead of unlink: keep previous launch. */
-    { FILE *lf = fopen(logp, "a"); if (lf) { fputs("===== launch =====\n", lf); fclose(lf); } }
-    setenv("W64_LOGFILE", logp, 0);
+    /* runtime.log + W64_LOGFILE were set up right after session_init. */
     if (getenv("W64_TRACE")) w64_trace = atoi(getenv("W64_TRACE"));
     { extern int g_eh_trace; if (getenv("W64_EH_TRACE")) g_eh_trace = 1; }
     if (chdir(w64_gamedir)) {}
 
     /* Load selected Vulkan driver (Auto Adreno-6xx Turnip / System / Custom user .zip/.so) BEFORE DXVK init. */
     const char *vk_tmp = getenv("ROTTR_VK_TEMP_DIR");
+    { char d[256];
+      snprintf(d, sizeof d, "mode=%s name=%s",
+               getenv("ROTTR_VK_DRIVER") ? getenv("ROTTR_VK_DRIVER") : "(unset)",
+               getenv("ROTTR_VK_DRIVER_NAME") ? getenv("ROTTR_VK_DRIVER_NAME") : "-");
+      w64_g925_stage_detail("driver-load-begin", d); }
 #ifndef ROTTR_DXVK19
     rottr_dxvk_modern_init();   /* wire both DXVK 3.2.1 libraries before driver selection */
 #endif
@@ -892,6 +916,11 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         setenv("ROTTR_PANVK", "1", 1);
         w64_log("[diag] PanVK detected: capping VRAM budget to 1536 MiB, low-RAM textures & 32 MiB DXVK chunks");
     }
+    { char d[512];
+      snprintf(d, sizeof d, "panvk=%d gpu=%s driver=%s", is_panvk,
+               rottrGetDetectedGpu() ? rottrGetDetectedGpu() : "?",
+               rottrGetVulkanDriverSummary() ? rottrGetVulkanDriverSummary() : "?");
+      w64_g925_stage_detail("driver-load-done", d); }
 
     if (!getenv("DXVK_CONFIG_FILE")) {
         long pages0 = sysconf(_SC_PHYS_PAGES), ps0 = sysconf(_SC_PAGESIZE);
@@ -921,9 +950,12 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     }
 
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) { w64_log("[android] SDL_Init: %s", SDL_GetError()); return 1; }
+    w64_g925_stage("sdl-init-begin");
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) { w64_g925_stage_detail("sdl-init-failed", SDL_GetError()); w64_log("[android] SDL_Init: %s", SDL_GetError()); return 1; }
+    w64_g925_stage("sdl-init-done");
     g_win = SDL_CreateWindow("Rise of the Tomb Raider", 0, 0, SDL_WINDOW_FULLSCREEN);
-    if (!g_win) { w64_log("[android] SDL_CreateWindow: %s", SDL_GetError()); return 1; }
+    if (!g_win) { w64_g925_stage_detail("sdl-window-failed", SDL_GetError()); w64_log("[android] SDL_CreateWindow: %s", SDL_GetError()); return 1; }
+    w64_g925_stage("sdl-window-done");
     SDL_GetWindowSizeInPixels(g_win, &g_sw, &g_sh);
     const char *rs = getenv("W64_RENDER_SIZE");
     if (rs) sscanf(rs, "%dx%d", &g_sw, &g_sh);
@@ -971,15 +1003,20 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
             fclose(df);
         }
     }
+    { char d[192];
+      snprintf(d, sizeof d, "render=%dx%d preset=%s cap=%d", g_sw, g_sh, preset, fps_cap);
+      w64_g925_stage_detail("native-config-done", d); }
     attach_surface();
     SDL_AddEventWatch(app_lifecycle_watch, NULL);
     pad_publish();
+    w64_g925_stage("game-thread-create-begin");
 
     pthread_attr_t at;
     pthread_attr_init(&at);
     pthread_attr_setstacksize(&at, 64u << 20);
     pthread_t th;
-    if (pthread_create(&th, &at, game_thread, NULL)) { w64_log("[android] pthread_create failed"); return 1; }
+    if (pthread_create(&th, &at, game_thread, NULL)) { w64_g925_stage("game-thread-create-failed"); w64_log("[android] pthread_create failed"); return 1; }
+    w64_g925_stage("game-thread-created");
 
     for (;;) {
         SDL_Event e;

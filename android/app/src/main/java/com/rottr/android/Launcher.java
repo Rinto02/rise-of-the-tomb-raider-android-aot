@@ -43,6 +43,7 @@ import android.widget.TextView;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -259,6 +260,24 @@ public class Launcher extends Activity {
     }
 
     static File userDir(Activity a) { return new File(a.getExternalFilesDir(null), "user"); }
+
+    /** g925 startup diagnostic (issues #11/#15, reporter branch only):
+     *  default-on [g925-stage] lines appended straight to user/runtime.log
+     *  (the exported log) from Java, before native SDL_main opens it, so a
+     *  crash in launcher/driver selection is bracketed too. Same format as
+     *  the native markers; seq=java marks the source. Never throws. */
+    static void g925Stage(File userDir, String stage, String detail) {
+        try {
+            if (userDir == null) return;
+            userDir.mkdirs();
+            String line = "[g925-stage] stage=" + stage + " seq=java source=java detail="
+                    + (detail == null || detail.isEmpty() ? "-" : detail) + "\n";
+            android.util.Log.i("ROTTRRecomp", line.trim());
+            try (FileOutputStream os = new FileOutputStream(new File(userDir, "runtime.log"), true)) {
+                os.write(line.getBytes(StandardCharsets.UTF_8));
+            }
+        } catch (Throwable ignored) { }
+    }
     static File jitCacheDir(Activity a) { return new File(userDir(a), "jit_cache"); }
     /** The runtime's actual AOT code cache (w64_jit.c). jit_cache is the
      *  seeded-bundle directory; size and clear must cover both. */
@@ -1763,6 +1782,14 @@ public class Launcher extends Activity {
         if (inputManager != null) inputManager.registerInputDeviceListener(gamepadListener, ui);
         for (File d : allImportDirs(this)) d.mkdirs();
         userDir(this).mkdirs();
+        {
+            SharedPreferences p0 = getSharedPreferences(PREFS, MODE_PRIVATE);
+            g925Stage(userDir(this), "launcher-oncreate",
+                    "res=" + p0.getString(PREF_RES, defaultRes())
+                    + " preset=" + p0.getString(PREF_PRESET, defaultPreset())
+                    + " fps=" + p0.getInt(PREF_FPS, defaultFps())
+                    + " driver=" + p0.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto"));
+        }
 
         // Design space is the 2772x1280 phone (concepts are 1280 tall).
         // Narrower screens scale the whole column down instead of
@@ -2430,6 +2457,12 @@ public class Launcher extends Activity {
         } else {
             i.putExtra("vk_driver", p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto"));
         }
+        g925Stage(userDir(this), "launcher-start-game",
+                "res=" + p.getString(PREF_RES, defaultRes())
+                + " preset=" + p.getString(PREF_PRESET, defaultPreset())
+                + " fps=" + p.getInt(PREF_FPS, defaultFps())
+                + " driver=" + (cd != null ? "custom name=" + cd.name
+                        : p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto")));
         startActivity(i);
     }
 
