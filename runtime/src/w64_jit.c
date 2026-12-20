@@ -222,21 +222,35 @@ int w64_jit_setup(const char *userdir)
     char cdir[1200];
     snprintf(cdir, sizeof cdir, "%s/aot_cache", userdir && *userdir ? userdir : ".");
     mkdir(cdir, 0777);
+    /* g925 diagnostic: #15 crashes "during AOT loading" -- bracket cache
+     * load + precompile-all-and-lock (inside w64_jit_init) and each added
+     * image so the last [g925-stage] names the exact AOT step. */
+    w64_g925_stage_detail("aot-setup-begin", cdir);
     w64_jit_set_eh_hook((void *)(uintptr_t)w64_jit_eh_call);
+    w64_g925_stage("aot-init-begin");
     if (w64_jit_init(g_mods[0].base, (const uint8_t *)(uintptr_t)g_mods[0].base,
                      (size_t)g_mods[0].size, cdir) != 0) {
+        w64_g925_stage("aot-init-failed");
         w64_log("[jit] w64_jit_init failed");
         return -1;
     }
+    w64_g925_stage("aot-init-done");
     for (int i = 1; i < g_nmods; i++) {
+        w64_g925_stage_detail("aot-add-image-begin", g_mods[i].spec->name);
         if (w64_jit_add_image(g_mods[i].base, (const uint8_t *)(uintptr_t)g_mods[i].base,
                               (size_t)g_mods[i].size) != 0) {
+            w64_g925_stage_detail("aot-add-image-failed", g_mods[i].spec->name);
             w64_log("[jit] w64_jit_add_image failed for %s", g_mods[i].spec->name);
             return -1;
         }
+        w64_g925_stage_detail("aot-add-image-done", g_mods[i].spec->name);
     }
     uint64_t comp = 0, cached = 0;
     w64_jit_stats(&comp, &cached);
+    { char d[128];
+      snprintf(d, sizeof d, "images=%d cached=%llu compiled=%llu",
+               g_nmods, (unsigned long long)cached, (unsigned long long)comp);
+      w64_g925_stage_detail("aot-ready", d); }
     w64_log("[jit] AOT-only ready (%d PE images, %llu cached functions from %s)",
             g_nmods, (unsigned long long)cached, cdir);
     g_jit_ready = 1;

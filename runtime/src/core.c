@@ -112,6 +112,35 @@ void w64_log_error(const char *fmt, ...)
     va_end(ap);
 }
 
+/* ---- g925 startup diagnostic: [g925-stage] markers (issues #11/#15) ----
+ * Default-on, always emitted via w64_log_error (survives W64_LOG=0 and the
+ * post-Present errors-only switch), bounded by construction: one line per
+ * startup milestone, none per frame/import. The last stage is a lock-free
+ * pointer to a string literal + atomic sequence so on_fault can name it
+ * without taking the log mutex a crashing thread might already hold. */
+static const char *g_g925_stage = "boot";
+static unsigned g_g925_stage_seq;
+void w64_g925_stage_detail(const char *stage, const char *detail)
+{
+    if (!stage || !*stage) stage = "?";
+    __atomic_store_n(&g_g925_stage, stage, __ATOMIC_RELAXED);
+    unsigned seq = __atomic_add_fetch(&g_g925_stage_seq, 1, __ATOMIC_RELAXED);
+    w64_log_error("[g925-stage] stage=%s seq=%u presents=%lu detail=%s",
+                  stage, seq,
+                  hp_present_count ? hp_present_count() : 0ul,
+                  detail && *detail ? detail : "-");
+}
+void w64_g925_stage(const char *stage) { w64_g925_stage_detail(stage, NULL); }
+const char *w64_g925_last_stage(void)
+{
+    const char *s = __atomic_load_n(&g_g925_stage, __ATOMIC_RELAXED);
+    return s ? s : "?";
+}
+unsigned w64_g925_stage_seq(void)
+{
+    return __atomic_load_n(&g_g925_stage_seq, __ATOMIC_RELAXED);
+}
+
 /* Return addresses on the guest stack, filtered to the image: an approximate
  * guest call chain (no frame pointers needed). */
 void w64_backtrace(CPU *c)
@@ -297,7 +326,42 @@ w64_fn w64_find(const char *dll, const char *name)
 /* cpu-perf-v2/v3 zero-copy fast HLE ids + CRT/math bodies, classified
  * ONCE by name when a slot is created (never a strcmp per call). */
 #include "hle_fast_v3.h"
-typedef struct { w64_fn fn; const char *dll, *name; uint8_t fast; } slot_t;
+typedef struct { w64_fn fn; const char *dll, *name; uint8_t fast; uint8_t g925op; } slot_t;
+/* g925 diagnostic op ids, classified once by name at slot creation (never a
+ * strcmp chain per call). 0 = not a tracked copy/alloc import. */
+enum { G925_OP_NONE = 0, G925_OP_MEMCPY, G925_OP_MEMMOVE, G925_OP_MEMSET,
+       G925_OP_MALLOC, G925_OP_CALLOC, G925_OP_REALLOC, G925_OP_HEAPALLOC,
+       G925_OP_HEAPREALLOC, G925_OP_VIRTUALALLOC, G925_OP_SCALABLE_MALLOC,
+       G925_OP_SCALABLE_REALLOC, G925_OP_ALIGNED_MALLOC, G925_OP_ALIGNED_REALLOC,
+       G925_OP_MAX };
+static uint8_t g925_op_id(const char *name)
+{
+    if (!name) return G925_OP_NONE;
+    switch (name[0]) {
+    case 'm':
+        if (!strcmp(name, "memcpy")) return G925_OP_MEMCPY;
+        if (!strcmp(name, "memmove")) return G925_OP_MEMMOVE;
+        if (!strcmp(name, "memset")) return G925_OP_MEMSET;
+        if (!strcmp(name, "malloc")) return G925_OP_MALLOC;
+        break;
+    case 'c': if (!strcmp(name, "calloc")) return G925_OP_CALLOC; break;
+    case 'r': if (!strcmp(name, "realloc")) return G925_OP_REALLOC; break;
+    case 'H':
+        if (!strcmp(name, "HeapAlloc")) return G925_OP_HEAPALLOC;
+        if (!strcmp(name, "HeapReAlloc")) return G925_OP_HEAPREALLOC;
+        break;
+    case 'V': if (!strcmp(name, "VirtualAlloc")) return G925_OP_VIRTUALALLOC; break;
+    case 's':
+        if (!strcmp(name, "scalable_malloc")) return G925_OP_SCALABLE_MALLOC;
+        if (!strcmp(name, "scalable_realloc")) return G925_OP_SCALABLE_REALLOC;
+        break;
+    case '_':
+        if (!strcmp(name, "_aligned_malloc")) return G925_OP_ALIGNED_MALLOC;
+        if (!strcmp(name, "_aligned_realloc")) return G925_OP_ALIGNED_REALLOC;
+        break;
+    }
+    return G925_OP_NONE;
+}
 static slot_t g_slots[W64_SENT_SLOTS];
 static uint32_t g_nslots;
 static pthread_mutex_t g_slot_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -313,6 +377,7 @@ uint64_t w64_hostfn(const char *name, w64_fn fn)
     uint32_t i = g_nslots++;
     g_slots[i].fn = fn; g_slots[i].name = name; g_slots[i].dll = "host";
     g_slots[i].fast = fn ? hle_fast_id(name) : HF_NONE;
+    g_slots[i].g925op = fn ? g925_op_id(name) : G925_OP_NONE;
     pthread_mutex_unlock(&g_slot_mu);
     return HLE_SENTINEL(i);
 }
@@ -326,6 +391,7 @@ uint32_t w64_import_slot(const char *dll, const char *name)
     uint32_t i = g_nslots++;
     g_slots[i].fn = w64_find(dll, name); g_slots[i].name = name; g_slots[i].dll = dll;
     g_slots[i].fast = g_slots[i].fn ? hle_fast_id(name) : HF_NONE;
+    g_slots[i].g925op = g925_op_id(name);
     pthread_mutex_unlock(&g_slot_mu);
     return i;
 }
@@ -585,6 +651,155 @@ int w64_hle_call_fast_r(uint64_t *r, uint8_t (*xmm)[16], uint64_t target)
     return 1;
 }
 
+/* ---- g925 startup diagnostic: bounded pre-Present [g925-op] snapshots ----
+ * last_hostfn=memcpy in the #11 crash only names the last import entered on
+ * that thread; it does not prove the fault was inside memcpy. So dispatch()
+ * snapshots the last copy/alloc call per thread (args + guest caller) BEFORE
+ * the host function runs, with completed=0, and flips completed=1 + ret only
+ * after it returns. on_fault prints this thread's snapshot: completed=0 puts
+ * the fault inside that call, completed=1 means it returned and the fault is
+ * later guest/host code. Snapshot update is a few TLS stores (no formatting,
+ * no log) on every tracked call until first Present; [g925-op] log lines are
+ * bounded (first 8 per op, then 100/1k/10k..., plus a capped budget of
+ * suspicious-argument calls and alloc failures). Stops at first Present:
+ * the fast-HLE path is already disabled pre-Present, so dispatch() sees
+ * every tracked call in the window that matters, and gameplay pays nothing. */
+typedef struct {
+    uint8_t id, completed, suspicious, logged;
+    unsigned seq;
+    uint64_t a[4], caller, tid, ret, size;
+} g925_op_t;
+static __thread g925_op_t t_g925_op;
+static unsigned g_g925_op_seq;
+static unsigned g_g925_op_calls[G925_OP_MAX];
+static unsigned g_g925_op_suspicious_logged;
+static const char *const g_g925_op_names[G925_OP_MAX] = {
+    "(none)", "memcpy", "memmove", "memset", "malloc", "calloc", "realloc",
+    "HeapAlloc", "HeapReAlloc", "VirtualAlloc", "scalable_malloc",
+    "scalable_realloc", "_aligned_malloc", "_aligned_realloc",
+};
+static uint64_t g925_op_size(int id, const uint64_t *a)
+{
+    switch (id) {
+    case G925_OP_MEMCPY: case G925_OP_MEMMOVE: case G925_OP_MEMSET: return a[2];
+    case G925_OP_MALLOC: case G925_OP_SCALABLE_MALLOC:
+    case G925_OP_ALIGNED_MALLOC: return a[0];
+    case G925_OP_CALLOC:
+        return (a[0] && a[1] > ~0ull / a[0]) ? ~0ull : a[0] * a[1];
+    case G925_OP_REALLOC: case G925_OP_SCALABLE_REALLOC:
+    case G925_OP_ALIGNED_REALLOC: return a[1];
+    case G925_OP_HEAPALLOC: return a[2];
+    case G925_OP_HEAPREALLOC: return a[3];
+    case G925_OP_VIRTUALALLOC: return a[1];
+    default: return 0;
+    }
+}
+static int g925_op_suspicious(int id, const uint64_t *a, uint64_t size)
+{
+    const uint64_t COPY_HUGE = 256ull << 20, ALLOC_HUGE = 1ull << 30;
+    switch (id) {
+    case G925_OP_MEMCPY: case G925_OP_MEMMOVE:
+        return (size && (!a[0] || !a[1])) || size >= COPY_HUGE ||
+               a[0] + size < a[0] || a[1] + size < a[1];
+    case G925_OP_MEMSET:
+        return (size && !a[0]) || size >= COPY_HUGE || a[0] + size < a[0];
+    case G925_OP_VIRTUALALLOC:
+        return size == 0 || size >= (2ull << 30);
+    default:   /* alloc family */
+        return size >= ALLOC_HUGE;
+    }
+}
+static void g925_op_format(const g925_op_t *o, char *buf, size_t cap)
+{
+    snprintf(buf, cap,
+             "op=%s seq=%u tid=%#llx caller=%#llx a0=%#llx a1=%#llx a2=%#llx "
+             "a3=%#llx size=%llu completed=%d ret=%#llx suspicious=%d",
+             (o->id < G925_OP_MAX && g_g925_op_names[o->id]) ? g_g925_op_names[o->id] : "?",
+             o->seq, (unsigned long long)o->tid, (unsigned long long)o->caller,
+             (unsigned long long)o->a[0], (unsigned long long)o->a[1],
+             (unsigned long long)o->a[2], (unsigned long long)o->a[3],
+             (unsigned long long)o->size, o->completed ? 1 : 0,
+             (unsigned long long)o->ret, o->suspicious ? 1 : 0);
+}
+int w64_g925_format_last_op(char *buf, size_t cap)
+{
+    if (!buf || !cap) return 0;
+    if (!t_g925_op.id) { snprintf(buf, cap, "(none)"); return 0; }
+    g925_op_format(&t_g925_op, buf, cap);
+    return 1;
+}
+/* Returns 1 when this call is tracked; *saved holds the outer snapshot to
+ * restore on completion (nested host->guest->import calls). */
+static int g925_op_begin(CPU *c, const slot_t *s, g925_op_t *saved)
+{
+    if (!s->g925op || w64_present_started()) return 0;
+    *saved = t_g925_op;
+    memset(&t_g925_op, 0, sizeof t_g925_op);
+    t_g925_op.id = s->g925op;
+    t_g925_op.seq = __atomic_add_fetch(&g_g925_op_seq, 1, __ATOMIC_RELAXED);
+    for (int i = 0; i < 4; i++) t_g925_op.a[i] = w64_arg(c, i);
+    t_g925_op.caller = c->rsp ? rd64(c->rsp) : 0;
+    t_g925_op.tid = t_reg ? t_reg->tid : 0;
+    t_g925_op.size = g925_op_size(t_g925_op.id, t_g925_op.a);
+    t_g925_op.suspicious = (uint8_t)g925_op_suspicious(t_g925_op.id, t_g925_op.a, t_g925_op.size);
+    unsigned n = __atomic_add_fetch(&g_g925_op_calls[t_g925_op.id], 1, __ATOMIC_RELAXED);
+    int bounded = n <= 8 || n == 100 || n == 1000 || n == 10000 ||
+                  n == 100000 || n == 1000000;
+    if (!bounded && t_g925_op.suspicious &&
+        __atomic_add_fetch(&g_g925_op_suspicious_logged, 1, __ATOMIC_RELAXED) <= 64)
+        bounded = 1;
+    t_g925_op.logged = (uint8_t)bounded;
+    if (bounded) {
+        char buf[384];
+        g925_op_format(&t_g925_op, buf, sizeof buf);
+        w64_log_error("[g925-op] phase=begin %s", buf);
+    }
+    return 1;
+}
+static void g925_op_end(CPU *c, const g925_op_t *saved)
+{
+    t_g925_op.completed = 1;
+    t_g925_op.ret = c->rax;
+    int alloc_failed = !c->rax && t_g925_op.id >= G925_OP_MALLOC;
+    if (t_g925_op.logged ||
+        (alloc_failed &&
+         __atomic_add_fetch(&g_g925_op_suspicious_logged, 1, __ATOMIC_RELAXED) <= 64)) {
+        char buf[384];
+        g925_op_format(&t_g925_op, buf, sizeof buf);
+        w64_log_error("[g925-op] phase=end %s", buf);
+    }
+    /* Keep this completed snapshot as the thread's last op (a later guest
+     * fault must still name it, completed=1) -- unless an outer tracked
+     * call is still in flight, which a fault inside it must name instead
+     * (completed=0). */
+    if (saved->id && !saved->completed) t_g925_op = *saved;
+}
+/* One host-function call with the suspend-park protocol + g925 snapshot. */
+static void dispatch_slot(CPU *c, slot_t *s, uint64_t i)
+{
+    g925_op_t saved;
+    if (!s->fn) {
+        int tracked = g925_op_begin(c, s, &saved);
+        unimpl_import(c);
+        if (tracked) g925_op_end(c, &saved);
+        return;
+    }
+    if (t_reg) {
+        int64_t sv = t_reg->slot;
+        if (t_reg->suspend) w64_park();
+        t_reg->slot = (int64_t)i;
+        int tracked = g925_op_begin(c, s, &saved);
+        s->fn(c);
+        if (tracked) g925_op_end(c, &saved);
+        t_reg->slot = sv;
+        if (t_reg->suspend) w64_park();
+    } else {
+        int tracked = g925_op_begin(c, s, &saved);
+        s->fn(c);
+        if (tracked) g925_op_end(c, &saved);
+    }
+}
+
 void dispatch(CPU *c, uint64_t target)
 {
     uint64_t k = target - HLE_BASE;
@@ -622,13 +837,7 @@ void dispatch(CPU *c, uint64_t target)
                               (unsigned long long)rd64(c->rsp));
         }
         t_cur_slot = i;
-        if (!s->fn) { unimpl_import(c); return; }
-        if (t_reg) {
-            int64_t sv = t_reg->slot;
-            if (t_reg->suspend) w64_park();
-            t_reg->slot = (int64_t)i; s->fn(c); t_reg->slot = sv;
-            if (t_reg->suspend) w64_park();
-        } else s->fn(c);
+        dispatch_slot(c, s, i);
         return;
     }
     /* Fast path for native COM methods (DXVK D3D11/DXGI): host code never overlaps
@@ -853,6 +1062,7 @@ static uint64_t u64at(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v
 
 int w64_load(const char *gamedir)
 {
+    w64_g925_stage_detail("w64-load-begin", gamedir ? gamedir : "(null)");
     /* Reserve the sentinel range so no host allocation can land there. */
     void *sres = mmap((void *)(uintptr_t)(HLE_BASE & ~0xFFFFull), (size_t)W64_SENT_SLOTS * HLE_STRIDE + 0x10000,
                       PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
@@ -860,7 +1070,9 @@ int w64_load(const char *gamedir)
     { void w64_fonts_init(void); w64_fonts_init(); }
     { char td[1200]; snprintf(td, sizeof td, "%s/C", w64_userdir); mkdir(td, 0777); snprintf(td, sizeof td, "%s/C/Temp", w64_userdir); mkdir(td, 0777); }
     { void w64_memreport_start(void); w64_memreport_start(); }
-    if (w64_modules_init(gamedir)) return -1;
+    w64_g925_stage("modules-init-begin");
+    if (w64_modules_init(gamedir)) { w64_g925_stage("modules-init-failed"); return -1; }
+    w64_g925_stage("modules-init-done");
     w64_module_t *exe = &g_mods[0];
     uint64_t base = exe->base;
     w64_image_base = base;
@@ -905,9 +1117,12 @@ int w64_load(const char *gamedir)
         v = 8; memcpy(g_peb + 0xB8, &v, 4);             /* NumberOfProcessors */
     }
     ht_build();
+    w64_g925_stage("dispatch-table-done");
 #ifdef W64_LAZY_JIT
-    { extern int w64_jit_setup(const char *userdir); if (w64_jit_setup(w64_userdir)) return -1; }
+    { extern int w64_jit_setup(const char *userdir);
+      if (w64_jit_setup(w64_userdir)) { w64_g925_stage("aot-setup-failed"); return -1; } }
 #endif
+    w64_g925_stage("w64-load-done");
     return 0;
 }
 
@@ -1233,11 +1448,18 @@ int w64_run_entry(void)
       if (secs > 0) { pthread_t th; int e = pthread_create(&th, NULL, watchdog, (void *)(intptr_t)secs);
                       w64_log_always("[watch] stall-watch-v1 armed sparse=%d (dump at %ds without Present, max 3/episode) (pthread_create=%d) inflight-v1=com-fn+seq+cs-contended", g_watch_sparse, secs, e); } }
     w64_log_error("[cpu] cpu-perf-v3 fast-hle=time+critsec+srw-try/release+memcpy/memset/memcmp/strchr+sinf/cosf/tanf/floorf/ceilf/sqrtf/expf/logf/powf/atan2f/fmodf/fabs hle-sample=1/32 batched-counters=1 (graphics untouched, TSO mode unchanged)");
+    w64_g925_stage("run-entry-begin");
     CPU *c = calloc(1, sizeof(CPU));
     w64_thread_attach(c);
+    w64_g925_stage("module-attach-begin");
     if (w64_module_attach(&g_mods[0])) w64_fatal(c, "module initialisation failed");
+    w64_g925_stage("module-attach-done");
     w64_log("[run] entry %#llx", (unsigned long long)w64_entry);
+    { char d[64]; snprintf(d, sizeof d, "entry=%#llx", (unsigned long long)w64_entry);
+      w64_g925_stage_detail("guest-entry-call", d); }
     uint64_t r = w64_call(c, w64_entry, 0);
+    { char d[64]; snprintf(d, sizeof d, "ret=%#llx", (unsigned long long)r);
+      w64_g925_stage_detail("guest-entry-returned", d); }
     w64_log("[run] entry returned %#llx", (unsigned long long)r);
     return (int)r;
 }

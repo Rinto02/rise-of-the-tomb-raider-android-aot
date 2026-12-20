@@ -258,9 +258,12 @@ public class RottrActivity extends SDLActivity {
         String g = getIntent() != null ? getIntent().getStringExtra("game_dir") : null;
         String u = getIntent() != null ? getIntent().getStringExtra("user_dir") : null;
         String userPath = u != null ? u : Launcher.userDir(this).getAbsolutePath();
+        Launcher.g925Stage(new File(userPath), "sdl-arguments", null);
         // fix-v1: native w64_jit_setup reads <userdir>/aot_cache; seeding
         // jit_cache meant a bundled AOT cache was never found.
+        Launcher.g925Stage(new File(userPath), "aot-seed-begin", null);
         seedBundledAotCache(this, new File(userPath, "aot_cache"));
+        Launcher.g925Stage(new File(userPath), "aot-seed-done", null);
         return new String[] {
             g != null ? g : Launcher.gameDir(this).getAbsolutePath(),
             userPath
@@ -567,7 +570,19 @@ public class RottrActivity extends SDLActivity {
     }
 
     @Override protected void onCreate(Bundle b) {
+        // g925 diagnostic: bracket SDLActivity.onCreate (library load +
+        // SDL thread start) from Java, before native logging exists.
+        {
+            String u0 = getIntent() != null ? getIntent().getStringExtra("user_dir") : null;
+            Launcher.g925Stage(u0 != null ? new File(u0) : Launcher.userDir(this),
+                    "rottr-oncreate-begin", null);
+        }
         super.onCreate(b);
+        {
+            String u0 = getIntent() != null ? getIntent().getStringExtra("user_dir") : null;
+            Launcher.g925Stage(u0 != null ? new File(u0) : Launcher.userDir(this),
+                    "rottr-oncreate-after-super", "surface=" + (mSurface != null ? 1 : 0));
+        }
         if (mSurface == null) return;
         initRumble();   // rumble-v3; polling starts in onResume
         initMovieDetector(); // skip-v2; polling starts in onResume
@@ -881,6 +896,10 @@ public class RottrActivity extends SDLActivity {
                 + " upscale-v1=" + upscale + " sharpen=" + sharpen
                 + " surface=" + (upscaling ? panel[0] + "x" + panel[1] : "render")
                 + " re2-wiring-v1 lang=" + gameLang);
+        Launcher.g925Stage(user, "rottr-config-done",
+                "driver=" + selectedMode
+                + " cache=" + (cacheKey != null ? cacheKey : "legacy-auto-system")
+                + " res=" + resMode + " preset=" + preset + " fps=" + fpsCap);
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {

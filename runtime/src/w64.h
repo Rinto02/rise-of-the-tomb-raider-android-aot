@@ -123,6 +123,19 @@ void w64_fatal(CPU *c, const char *fmt, ...) __attribute__((format(printf, 2, 3)
 void w64_backtrace(CPU *c);
 void w64_note_io(const char *op, const char *path, long long n); /* freeze watchdog: last file IO */
 int  w64_present_started(void);  /* latched: 1 once the first Present happened (core.c) */
+/* g925 startup diagnostic (issues #11/#15, reporter branch only): default-on
+ * [g925-stage] markers through launcher/driver/SDL/w64_load/AOT/guest-entry/
+ * first-Present, plus a bounded pre-Present [g925-op] snapshot of the last
+ * memcpy/memmove/memset/alloc call on each thread. `stage` must be a string
+ * literal (the signal handler reads the last-stage pointer lock-free).
+ * Diagnostic only: no behaviour change, no fix claim. */
+void w64_g925_stage(const char *stage);
+void w64_g925_stage_detail(const char *stage, const char *detail);
+const char *w64_g925_last_stage(void);
+unsigned w64_g925_stage_seq(void);
+/* Format this thread's last-op snapshot fields (no [g925-op] prefix);
+ * returns 1 when a snapshot exists, else writes "(none)" and returns 0. */
+int  w64_g925_format_last_op(char *buf, size_t cap);
 int  w64_backgrounded(void);     /* Android lifecycle: 1 while backgrounded (core.c) */
 void w64_set_backgrounded(int on);
 

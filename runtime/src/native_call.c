@@ -300,14 +300,27 @@ static void w64_native_call_inner(CPU *c, uint64_t fn)
     }
     case NK_PRESENT:
     case NK_PRESENT1: {
+        /* g925 diagnostic: bracket the first Present only (begin = guest
+         * reached its frame loop, done = driver presented a frame). */
+        static int gate;
+        int first = __atomic_fetch_add(&gate, 1, __ATOMIC_RELAXED) == 0;
+        if (first) {
+            char d[96];
+            snprintf(d, sizeof d, "present1=%d sync=%u flags=%#x",
+                     kind == NK_PRESENT1 ? 1 : 0, AU(1), AU(2));
+            w64_g925_stage_detail("first-present-begin", d);
+        }
         int32_t hr = hp_native_present(kind, AP(0), fn, AU(1), AU(2), AP(3));
         /* Gate log: the first Present proves the game got a swap chain and reached its
          * frame loop (vs. hanging in window/device setup). Later presents stay quiet;
          * hp_native_present already logs failures and periodic counts. */
-        static int gate;
-        if (__atomic_fetch_add(&gate, 1, __ATOMIC_RELAXED) == 0)
+        if (first) {
+            char d[96];
+            snprintf(d, sizeof d, "hr=%#x", (uint32_t)hr);
+            w64_g925_stage_detail("first-present-done", d);
             w64_log_always("[gfx-proof] adreno660-v1 first Present%s(sync %u, flags %#x) -> %#x",
                     kind == NK_PRESENT1 ? "1" : "", AU(1), AU(2), (uint32_t)hr);
+        }
         c->rax = (uint64_t)(uint32_t)hr;
         break;
     }
@@ -322,7 +335,10 @@ static void w64_native_call_inner(CPU *c, uint64_t fn)
         w64_log_always("[dxgi] CreateSwapChain req %ux%u fmt %u, %u buffers, effect %u, flags %#x, windowed %u, hwnd %#llx",
                 rd32(A(2)), rd32(A(2) + 4), rd32(A(2) + 16), rd32(A(2) + 40), rd32(A(2) + 64), rd32(A(2) + 68), rd32(A(2) + 56),
                 (unsigned long long)rd64(A(2) + 48));
+        w64_g925_stage("dxgi-create-swapchain-begin");
         c->rax = ((ncall_t)(uintptr_t)fn)(A(0), A(1), A(2), A(3), A(4), A(5), A(6), A(7), A(8), A(9), A(10), A(11), A(12), A(13));
+        { char d[64]; snprintf(d, sizeof d, "hr=%#x", (uint32_t)c->rax);
+          w64_g925_stage_detail("dxgi-create-swapchain-done", d); }
         w64_log_always("[dxgi] CreateSwapChain -> %#x", (uint32_t)c->rax);
         if ((int32_t)c->rax >= 0 && out && *out) hp_swapchain_desc_log(*out, "CreateSwapChain");
         break;
@@ -332,7 +348,10 @@ static void w64_native_call_inner(CPU *c, uint64_t fn)
         w64_log_always("[dxgi] CreateSwapChainForHwnd %#llx: req %ux%u fmt %u, %u buffers, scaling %u, effect %u, flags %#x, fullscreen desc %s windowed %u",
                 (unsigned long long)A(2), rd32(A(3)), rd32(A(3) + 4), rd32(A(3) + 8), rd32(A(3) + 24), rd32(A(3) + 28),
                 rd32(A(3) + 32), rd32(A(3) + 40), A(4) ? "yes" : "no", A(4) ? rd32(A(4) + 16) : 1);
+        w64_g925_stage("dxgi-create-swapchain-for-hwnd-begin");
         c->rax = ((ncall_t)(uintptr_t)fn)(A(0), A(1), A(2), A(3), A(4), A(5), A(6), A(7), A(8), A(9), A(10), A(11), A(12), A(13));
+        { char d[64]; snprintf(d, sizeof d, "hr=%#x", (uint32_t)c->rax);
+          w64_g925_stage_detail("dxgi-create-swapchain-for-hwnd-done", d); }
         w64_log_always("[dxgi] CreateSwapChainForHwnd -> %#x", (uint32_t)c->rax);
         if ((int32_t)c->rax >= 0 && out && *out) hp_swapchain_desc_log(*out, "CreateSwapChainForHwnd");
         break;
@@ -380,7 +399,10 @@ static void D3D11CreateDevice_(CPU *c)
         w64_log("[d3d11] D3D11CreateDevice(flags=0x%x VIDEO_SUPPORT) -> DXGI_ERROR_UNSUPPORTED", AU(3));
         RET(0x887A0004u);
     }
+    w64_g925_stage("d3d11-create-device-begin");
     int32_t hr = hp_d3d11_create_device(AP(0), AU(1), AU(3), AP(4), AU(5), AU(6), (void **)AP(7), AP(8), (void **)AP(9));
+    { char d[64]; snprintf(d, sizeof d, "hr=%#x", (uint32_t)hr);
+      w64_g925_stage_detail("d3d11-create-device-done", d); }
     /* who creates devices (Unity creates more than one): stay strictly below TEB StackBase */
     extern __thread uint8_t *w64_teb;
     uint64_t stack_top = w64_teb ? rd64((uint64_t)(uintptr_t)w64_teb + 8) : (c->rsp + 0x200);
@@ -417,7 +439,10 @@ static void D3D11CreateDeviceAndSwapChain_(CPU *c)
         RET(0x887A0004u);
     }
     void *dev = NULL, *ctx = NULL, *sc = NULL, *factory = NULL;
+    w64_g925_stage("d3d11-create-device-and-swapchain-begin");
     int32_t hr = hp_d3d11_create_device(AP(0), AU(1), AU(3), AP(4), AU(5), AU(6), &dev, AP(10), &ctx);
+    { char d[64]; snprintf(d, sizeof d, "hr=%#x", (uint32_t)hr);
+      w64_g925_stage_detail("d3d11-create-device-done", d); }
     if (hr < 0 || !dev) { com_release(ctx); RET((uint32_t)hr); }
     /* IID_IDXGIFactory {7b7166ec-21c7-44ae-b21a-c9ae321ae369} */
     static const uint8_t iid_factory[16] = { 0xec, 0x66, 0x71, 0x7b, 0xc7, 0x21, 0xae, 0x44,
@@ -430,7 +455,10 @@ static void D3D11CreateDeviceAndSwapChain_(CPU *c)
         create_sc_t create_sc = (create_sc_t)((void **)*(void **)factory)[10];
         w64_log_error("[d3d11] D3D11CreateDeviceAndSwapChain: CreateSwapChain req %ux%u fmt %u hwnd %#llx",
                 rd32(A(7)), rd32(A(7) + 4), rd32(A(7) + 16), (unsigned long long)rd64(A(7) + 48));
+        w64_g925_stage("dxgi-create-swapchain-begin");
         hr = create_sc(factory, dev, AP(7), &sc);
+        { char d[64]; snprintf(d, sizeof d, "hr=%#x", (uint32_t)hr);
+          w64_g925_stage_detail("dxgi-create-swapchain-done", d); }
         if (hr >= 0 && sc) hp_swapchain_desc_log(sc, "D3D11CreateDeviceAndSwapChain");
     }
     com_release(factory);
