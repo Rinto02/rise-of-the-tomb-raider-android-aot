@@ -54,6 +54,7 @@
     <string name="setting_camera_stick">Kamera-Stick (Gameplay): %1$s</string>
     <string name="camera_stick_shown">Sichtbar</string>
     <string name="camera_stick_hidden">Versteckt</string>
+    <string name="setting_swipe_sensitivity">Wisch-Empfindlichkeit: %1$d%%</string>
     <string name="touch_on">Immer an</string>
     <string name="sec_gamepad">Gamepad &amp; Touch-Controller</string>
     <string name="setting_gamepad">Gamepad: %1$s</string>
@@ -193,6 +194,7 @@ Community-Port · Nicht mit Square Enix oder Eidos-Montréal verbunden</string>
     <string name="label_hud">HUD</string>
     <string name="label_touch">Touch-Steuerung</string>
     <string name="label_camera_stick">Kamera-Stick (Gameplay)</string>
+    <string name="label_swipe_sensitivity">Wisch-Empfindlichkeit</string>
     <string name="label_gamepad">Gamepad</string>
     <string name="label_popup">Gamepad-Popup</string>
     <string name="label_clear_cache">AOT-Cache leeren</string>

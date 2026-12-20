@@ -6,7 +6,7 @@ name: Build AOT APK (boot test)
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, 'reporter/**']
 permissions:
   contents: read
   packages: write
@@ -268,6 +268,7 @@ jobs:
           grep -m1 -F 'swipe-look-v2 active' /tmp/dex.strings
           grep -m1 -F 'storage-v2 copies=' /tmp/dex.strings
           grep -m1 -F 'hide_camera_stick' /tmp/dex.strings
+          grep -m1 -F 'swipe_sensitivity' /tmp/dex.strings
           grep -m1 -F '[gfx-proof] device-reset-v1 present=#%lu' /tmp/libmain.strings
           grep -m1 -F '[gfx-proof] device-reset-v1 present=#%lu' /tmp/libmain19.strings
           grep -m1 -F 'rottr-saves-' /tmp/dex.strings
