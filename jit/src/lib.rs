@@ -1,5 +1,7 @@
-//! Clean-room `librottrjit.a` entrypoint: on-device x86-64 -> ARM64/x86-64 Cranelift JIT
-//! for multi-module Win64 PE images (zero copyrighted game bytes).
+//! Clean-room `librottrjit.a` entrypoint: on-device x86-64 -> ARM64/x86-64 Cranelift AOT
+//! (precompile the user's imported image, then locked; no JIT during
+//! gameplay) for multi-module Win64 PE images (zero copyrighted game bytes).
+//! `jit`/`rottrjit` are legacy internal names, not behavior.
 
 pub mod arena;
 pub mod cache;
@@ -17,6 +19,14 @@ use crate::decoder::MappedPe;
 use core::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{OnceLock, RwLock};
+
+/// loggers-off-v1: AOT/Rust diagnostics off unless W64_LOG=1.
+pub(crate) fn log_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("W64_LOG").map(|v| v != "0" && !v.is_empty()).unwrap_or(false))
+}
+macro_rules! rlog { ($($t:tt)*) => { if $crate::log_enabled() { eprintln!($($t)*); } } }
+pub(crate) use rlog;
 
 struct JitEngine {
     images: RwLock<Vec<MappedPe>>,
@@ -49,27 +59,44 @@ impl JitEngine {
         if let Some(hit) = self.nt_table.get_tagged(target) {
             return Some(hit);
         }
-        self.find_or_compile(target)
+        self.lookup_aot(target)
     }
 
-    fn find_or_compile(&self, target: u64) -> Option<(SeNtFn64, bool)> {
+    /// Execution-time lookup is cache-only, locked or not: there is no
+    /// compile-on-miss path in this build at all. Compilation happens
+    /// only in the precompile batches (`w64_jit_init` before guest
+    /// entry, `w64_jit_add_image` at load time), never while guest
+    /// code runs. A miss here is not yet fatal by itself: C dispatch()
+    /// can still resolve HLE sentinels, native COM, and import thunks
+    /// (`jmp [rip+disp]`), and it fails an unresolvable guest-module
+    /// target loudly by name (`AOT miss: unharvested guest target ...`
+    /// in runtime/src/core.c, forced past loggers-off). The miss line
+    /// below therefore stays behind W64_LOG like every other logger.
+    fn lookup_aot(&self, target: u64) -> Option<(SeNtFn64, bool)> {
         if let Some(hit) = self.nt_table.get_tagged(target) {
             return Some(hit);
         }
-        if self.aot_locked.load(Ordering::Acquire) {
-            // HLE sentinel slots (runtime HLE_BASE 0xE5E30000, 0x10000 slots
-            // x 8 bytes) are import calls dispatch() handles; logging them
-            // as AOT misses is noise (miss#1 0xe5e31b00, log 2026-12-13 22:31).
-            if (0xE5E3_0000..0xE5E3_0000 + 0x8_0000).contains(&target) {
-                return None;
-            }
-            let n = self.aot_miss_count.fetch_add(1, Ordering::Relaxed) + 1;
-            if n <= 50 {
-                eprintln!("[aot] MISS unharvested target=0x{target:x} miss#{n} (AOT-only, no JIT fallback)");
-            }
+        // HLE sentinel slots (runtime HLE_BASE 0xE5E30000, 0x10000 slots
+        // x 8 bytes) are import calls dispatch() handles; logging them
+        // as AOT misses is noise (miss#1 0xe5e31b00, log 2026-12-13 22:31).
+        if (0xE5E3_0000..0xE5E3_0000 + 0x8_0000).contains(&target) {
             return None;
         }
-        self.compile_target(target)
+        let n = self.aot_miss_count.fetch_add(1, Ordering::Relaxed) + 1;
+        if n <= 50 {
+            rlog!("[aot] MISS unharvested target=0x{target:x} miss#{n} (AOT-only, no JIT fallback)");
+        }
+        None
+    }
+
+    /// Loud named miss for the paths C dispatch() never sees (EH/longjmp
+    /// resume via `w64_jit_call_raw`, or no dispatch bridge at all).
+    /// Unconditional eprintln, not rlog!: loggers-off-v1 keeps crash/
+    /// fatal reporting, and the caller turns this into SE_TARGET, which
+    /// runtime/src/w64_jit.c fatals on. Dispatchable misses must NOT
+    /// come through here (import thunks are legitimate, see lookup_aot).
+    fn report_fatal_miss(&self, target: u64, ctx: &str) {
+        eprintln!("[aot] FATAL AOT miss: unharvested guest target 0x{target:x} ({ctx}, no JIT fallback)");
     }
 
     /// Precompile every harvested (.pdata) function of all loaded images in
@@ -86,7 +113,7 @@ impl JitEngine {
         targets.dedup();
         let total = targets.len();
         let cached = self.cache_loaded_count.load(Ordering::Relaxed);
-        eprintln!("[aot] precompile start targets={total} (logical-function+leaf+jump-table+EH+data-ptr harvest closure + CHAININFO fragments+exports/TLS/reloc/loadcfg+EH-dtor/SEH+setjmp-resume+padding, cache v6) cache_loaded={cached} (AOT-only, no JIT during gameplay)");
+        rlog!("[aot] precompile start targets={total} (logical-function+leaf+jump-table+EH+data-ptr harvest closure + CHAININFO fragments+exports/TLS/reloc/loadcfg+EH-dtor/SEH+setjmp-resume+padding, cache v6) cache_loaded={cached} (AOT-only aot-only=1 no-env-toggle no-compile-on-miss, no JIT during gameplay)");
         let next = AtomicUsize::new(0);
         let ok = AtomicUsize::new(0);
         let fail = AtomicUsize::new(0);
@@ -105,19 +132,21 @@ impl JitEngine {
                     }
                     let done = ok.load(Ordering::Relaxed) + fail.load(Ordering::Relaxed);
                     if done % 10240 < 256 {
-                        eprintln!("[aot] precompile {done}/{total}");
+                        rlog!("[aot] precompile {done}/{total}");
                     }
                 });
             }
         });
         self.aot_locked.store(true, Ordering::Release);
-        eprintln!("[aot] precompile done ok={} fail={} total={total} locked=1",
+        rlog!("[aot] precompile done ok={} fail={} total={total} locked=1",
             ok.load(Ordering::Relaxed), fail.load(Ordering::Relaxed));
         let (caps, tso, lrcpc, ldapr) = lower::cpu_perf_v2_stats();
-        eprintln!("[cpu] cpu-perf-v2 caps=c{caps} tso=t{tso} lrcpc={} ldar->ldapr={ldapr} (in-memory only, disk cache unchanged; 0 with lrcpc=1 means the rewrite did not match Cranelift output)",
+        rlog!("[cpu] cpu-perf-v2 caps=c{caps} tso=t{tso} lrcpc={} ldar->ldapr={ldapr} (in-memory only, disk cache unchanged; 0 with lrcpc=1 means the rewrite did not match Cranelift output)",
             lrcpc as u32);
     }
 
+    /// Precompile batches only (precompile_all_and_lock / add_image).
+    /// No execution path may call this: lookup_aot is cache-only.
     fn compile_target(&self, target: u64) -> Option<(SeNtFn64, bool)> {
         if let Some(hit) = self.nt_table.get_tagged(target) {
             return Some(hit);
@@ -130,7 +159,7 @@ impl JitEngine {
         let decoded = match decoder::decode_function(pe, target, 0) {
             Ok(d) => d,
             Err(e) => {
-                eprintln!("[jit] decode_err target=0x{target:x} err={e}");
+                rlog!("[jit] decode_err target=0x{target:x} err={e}");
                 return None;
             }
         };
@@ -138,7 +167,7 @@ impl JitEngine {
         let compiled = match lower::compile_function(&decoded, 0, true) {
             Ok(c) => c,
             Err(e) => {
-                eprintln!("[jit] compile_err target=0x{target:x} err={e}");
+                rlog!("[jit] compile_err target=0x{target:x} err={e}");
                 return None;
             }
         };
@@ -153,7 +182,7 @@ impl JitEngine {
 
         let mut patched = compiled.bytes;
         if let Err(e) = lower::patch_relocs(&mut patched, &compiled.relocs) {
-            eprintln!("[jit] reloc_err target=0x{target:x} err={e}");
+            rlog!("[jit] reloc_err target=0x{target:x} err={e}");
             return None;
         }
 
@@ -161,7 +190,7 @@ impl JitEngine {
         let ptr = match self.arena.emit_live(&patched) {
             Ok(p) => p,
             Err(e) => {
-                eprintln!("[jit] arena_err target=0x{target:x} err={e}");
+                rlog!("[jit] arena_err target=0x{target:x} err={e}");
                 return None;
             }
         };
@@ -265,11 +294,13 @@ pub unsafe extern "C" fn w64_jit_init(
         imgs.clear();
         imgs.push(pe);
     }
-    if std::env::var("ROTTR_AOT_ONLY").map(|v| v != "0").unwrap_or(true) {
-        eng.precompile_all_and_lock();
-    } else {
-        eprintln!("[aot] WARNING ROTTR_AOT_ONLY=0: lazy compile fallback enabled (debug only)");
-    }
+    // AOT-only, unconditionally: no env/setting can skip the precompile
+    // or re-enable lazy compilation (the old debug ROTTR_AOT_ONLY=0
+    // escape hatch is deleted; the debug.rottrrecomp.env property in
+    // android_main.c sets arbitrary env vars, so it could reach that
+    // escape in a shipped build). Guest entry runs only after this
+    // returns locked.
+    eng.precompile_all_and_lock();
     0
 }
 
@@ -286,15 +317,17 @@ pub unsafe extern "C" fn w64_jit_add_image(
     let pe = MappedPe::from_memory(image_base, image_bytes, image_size);
     let targets: Vec<u64> = pe.harvest_targets();
     eng.images.write().unwrap().push(pe);
-    if eng.aot_locked.load(Ordering::Acquire) {
-        // Load-time AOT for a newly mapped guest DLL: compile its harvested
-        // functions now, before any of its code runs; gameplay stays locked.
-        let mut ok = 0usize;
-        for t in &targets {
-            if eng.nt_table.get_tagged(*t).is_some() || eng.compile_target(*t).is_some() { ok += 1; }
-        }
-        eprintln!("[aot] add_image base=0x{image_base:x} precompiled {ok}/{}", targets.len());
+    // Load-time AOT for a newly mapped guest DLL, unconditionally:
+    // compile its harvested functions now, before any of its code runs.
+    // In production this is always after w64_jit_init locked the main
+    // image (w64_jit_setup order); the lock is never dropped and
+    // execution lookup stays cache-only either way.
+    let mut ok = 0usize;
+    for t in &targets {
+        if eng.nt_table.get_tagged(*t).is_some() || eng.compile_target(*t).is_some() { ok += 1; }
     }
+    rlog!("[aot] add_image base=0x{image_base:x} precompiled {ok}/{} locked={}",
+        targets.len(), eng.aot_locked.load(Ordering::Acquire) as u32);
     0
 }
 
@@ -309,6 +342,7 @@ pub unsafe extern "C" fn w64_jit_call(c: *mut SeCpu, mut target: u64) -> i32 {
             if let Some(disp) = (*c).dispatch {
                 return disp(c, target);
             }
+            eng.report_fatal_miss(target, "w64_jit_call, no dispatch bridge");
             (*c).rip = target;
             (*c).error = SE_TARGET;
             return SE_TARGET;
@@ -330,6 +364,9 @@ pub unsafe extern "C" fn w64_jit_call_raw(c: *mut SeCpu, mut target: u64) -> i32
     }
     let eng = engine();
     let Some((func, _)) = eng.nt_fast_lookup(target) else {
+        // EH/longjmp resume PC: guest code only, never an import thunk
+        // or HLE sentinel, and dispatch() is not consulted here.
+        eng.report_fatal_miss(target, "w64_jit_call_raw resume");
         (*c).rip = target;
         (*c).error = SE_TARGET;
         return SE_TARGET;
@@ -341,6 +378,7 @@ pub unsafe extern "C" fn w64_jit_call_raw(c: *mut SeCpu, mut target: u64) -> i32
             if let Some(disp) = (*c).dispatch {
                 return disp(c, target);
             }
+            eng.report_fatal_miss(target, "w64_jit_call_raw tail, no dispatch bridge");
             (*c).rip = target;
             (*c).error = SE_TARGET;
             return SE_TARGET;

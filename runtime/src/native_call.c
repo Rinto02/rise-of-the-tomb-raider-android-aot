@@ -18,7 +18,7 @@
 #include <link.h>
 #include <pthread.h>
 
-int hp_native_classify(void *self, uint64_t fn);                       /* gfx/hp_d3d11.cpp */
+int hp_native_classify(void *self, uint64_t fn, const char **iface, int *idx, uint64_t *vt); /* gfx/hp_d3d11.cpp */
 int32_t hp_native_desc_call(int kind, void *self, uint64_t fn, void *out);
 uint64_t hp_native_trace(int kind, uint64_t fn, const uint64_t *a);
 int32_t hp_native_present(int kind, void *self, uint64_t fn, uint32_t sync, uint32_t flags, const void *params);
@@ -29,12 +29,47 @@ void hp_swapchain_desc_log(void *sc, const char *when);                /* gfx/hp
 
 enum { NK_UNKNOWN = 0, NK_GENERIC, NK_CLEAR_DSV, NK_SET_MINLOD, NK_GET_MINLOD, NK_PRESENT, NK_PRESENT1, NK_CREATE_SC, NK_CREATE_SC_HWND, NK_RESIZE_BUFFERS, NK_REG4, NK_REG8, NK_DESC_FIRST = 16 };
 
-/* ---- the native image: code range (call targets) and whole range (vtables) ---- */
-static uint64_t g_code_lo, g_code_hi, g_img_lo, g_img_hi;
+/* ---- the native images: code ranges (call targets), whole ranges (vtables) ----
+ * dxvk-modern-v2 (CI #36 device crash): this used to register ONLY
+ * the image containing range_init. That was correct while DXVK 1.9
+ * was statically linked into libmain; DXVK 3.2.1 lives in
+ * libdxvk_dxgi.so + libdxvk_d3d11.so (DT_NEEDED from libmain, so
+ * both are loaded before any libmain code runs), and the first
+ * guest COM call -- IDXGIFactory::EnumAdapters(0, out), vtable
+ * slot 7, right after CreateDXGIFactory succeeded -- died as
+ * "dispatch to unknown guest address". The vtable check in
+ * kind_of() missed the same way, so classification (float args,
+ * DXGI desc WCHAR conversion, Present, fast context methods)
+ * would never have run either.
+ *
+ * Now every image that can own a guest-visible COM object is
+ * registered: libmain itself (host COM shims, and the whole of
+ * DXVK in the static host build), each DXVK library found by its
+ * DT_NEEDED anchor symbol, and any other loaded libdxvk_*.so by
+ * name (belt and braces if an anchor ever resolves to a PLT stub,
+ * and it picks up libdxvk_d3d10core.so if something ever loads
+ * it -- today nothing does: no DT_NEEDED references it and no
+ * D3D10 entry point is exposed to the guest, D3D10 interfaces
+ * live inside libdxvk_d3d11.so). Ranges come from dl_iterate_phdr
+ * PT_LOAD spans, so ASLR, stripped symbols and 16-KiB pages do
+ * not matter. Guest PE VAs and the HLE sentinel range are
+ * reserved far from host mappings, so a host code address can
+ * never be mistaken for guest code. */
+#include "native_ranges.h"
+/* Addresses only, never called through these declarations: the
+ * anchors libmain is DT_NEEDED-linked against (gfx/hp_d3d11.cpp
+ * has the real prototypes). */
+extern void D3D11CreateDevice(void);
+extern void CreateDXGIFactory1(void);
+
+static w64_native_range_t g_ranges[W64_NATIVE_RANGES_MAX];
+static int g_nranges;
+static int g_ranges_ready;          /* atomic: fast path reads it lock-free */
+static pthread_once_t g_ranges_once = PTHREAD_ONCE_INIT;
+
 static int phdr_cb(struct dl_phdr_info *info, size_t size, void *data)
 {
-    (void)size;
-    uint64_t me = (uint64_t)(uintptr_t)data;
+    (void)size; (void)data;
     uint64_t lo = ~0ull, hi = 0, clo = ~0ull, chi = 0;
     for (int i = 0; i < info->dlpi_phnum; i++) {
         const ElfW(Phdr) *p = &info->dlpi_phdr[i];
@@ -44,25 +79,76 @@ static int phdr_cb(struct dl_phdr_info *info, size_t size, void *data)
         if (b > hi) hi = b;
         if (p->p_flags & PF_X) { if (a < clo) clo = a; if (b > chi) chi = b; }
     }
-    if (me >= clo && me < chi) { g_img_lo = lo; g_img_hi = hi; g_code_lo = clo; g_code_hi = chi; return 1; }
+    if (!chi) return 0;
+    const char *path = info->dlpi_name ? info->dlpi_name : "";
+    const char *base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+    uint64_t me = (uint64_t)(uintptr_t)&phdr_cb;
+    uint64_t d3d11 = (uint64_t)(uintptr_t)&D3D11CreateDevice;
+    uint64_t dxgi = (uint64_t)(uintptr_t)&CreateDXGIFactory1;
+    const char *name = NULL;
+    int is_dxvk = 0;
+    if (me >= clo && me < chi) name = "libmain";
+    else if (d3d11 >= clo && d3d11 < chi) { name = "libdxvk_d3d11.so"; is_dxvk = 1; }
+    else if (dxgi >= clo && dxgi < chi) { name = "libdxvk_dxgi.so"; is_dxvk = 1; }
+    else if (strstr(base, "libdxvk_")) { name = base; is_dxvk = 1; }
+    if (name)
+        g_nranges = w64_ranges_add(g_ranges, g_nranges, W64_NATIVE_RANGES_MAX,
+                                   clo, chi, lo, hi, name, is_dxvk);
     return 0;
 }
-static void range_init(void)
+static void range_init_once(void)
 {
-    dl_iterate_phdr(phdr_cb, (void *)(uintptr_t)&range_init);
-    if (!g_code_hi) w64_fatal(NULL, "native_call: own image not found");
+    dl_iterate_phdr(phdr_cb, NULL);
+    int own = 0, dxvk = 0;
+    for (int i = 0; i < g_nranges; i++) { if (g_ranges[i].is_dxvk) dxvk++; else own++; }
+    if (!own) w64_fatal(NULL, "native_call: own image not found");
+    /* Sparse, once: the device log proves exactly which libraries
+     * the COM bridge recognises before the guest calls into them. */
+    for (int i = 0; i < g_nranges; i++)
+        w64_log_error("[dxvk] dxvk-modern-v2 com range %s code %#llx-%#llx image %#llx-%#llx",
+                      g_ranges[i].name,
+                      (unsigned long long)g_ranges[i].code_lo, (unsigned long long)g_ranges[i].code_hi,
+                      (unsigned long long)g_ranges[i].img_lo, (unsigned long long)g_ranges[i].img_hi);
+#ifdef ROTTR_DXVK19
+    w64_log_error("[dxvk] dual-dxvk-v1 backend=dxvk-native-1.9 com ranges=%d", g_nranges);
+    (void)dxvk;
+#else
+    w64_log_error("[dxvk] dxvk-modern-v2 com-libs=%d/2 ranges=%d cutscene=missing gpu-profiler=dropped cache=dxvk321",
+                  dxvk, g_nranges);
+#endif
+#if defined(__ANDROID__) && !defined(ROTTR_DXVK19)
+    if (dxvk < 2)
+        w64_log_error("[dxvk] dxvk-modern-v2 FAILED com range registration: %d/2 DXVK libraries found; "
+                      "guest COM calls into the missing library will not be recognised", dxvk);
+#endif
+    __atomic_store_n(&g_ranges_ready, 1, __ATOMIC_RELEASE);
 }
+static void range_init(void) { pthread_once(&g_ranges_once, range_init_once); }
+/* gfx/dxvk_modern/hp_platform.cpp: register eagerly at DXVK wiring
+ * time, so the ranges are in the log before the guest starts. */
+void w64_native_ranges_init(void) { range_init(); }
 int w64_native_code(uint64_t va)
 {
-    if (!g_code_hi) range_init();
-    /* lifted guest code never shares addresses with the host image */
-    return va >= g_code_lo && va < g_code_hi;
+    if (!__atomic_load_n(&g_ranges_ready, __ATOMIC_ACQUIRE)) range_init();
+    /* lifted guest code never shares addresses with a host image */
+    return w64_ranges_code(g_ranges, g_nranges, va);
 }
-int w64_native_image(uint64_t va) { if (!g_code_hi) range_init(); return va >= g_img_lo && va < g_img_hi; }
+int w64_native_image(uint64_t va)
+{
+    if (!__atomic_load_n(&g_ranges_ready, __ATOMIC_ACQUIRE)) range_init();
+    return w64_ranges_image(g_ranges, g_nranges, va);
+}
 
-/* ---- method address -> kind, filled on first call ---- */
+/* ---- method address -> kind, filled on first call ----
+ * inflight-v1: the entry also keeps what classification learned about the
+ * method (interface label or NULL, vtable, slot index), written BEFORE the
+ * release-store of key, so the freeze watchdog can name a blocked COM call
+ * lock-free (w64_native_describe) from the fn alone. Keyed by method
+ * address like the kind always was: a function shared between interfaces
+ * keeps its first-seen label. */
 #define KBITS 14
-static struct { uint64_t key; int kind; } g_kinds[1 << KBITS];
+static struct { uint64_t key; const char *iface; uint64_t vt; int kind, idx; } g_kinds[1 << KBITS];
 static pthread_mutex_t g_kmu = PTHREAD_MUTEX_INITIALIZER;
 static __thread struct { uint64_t fn; int kind; } t_kcache[512]; /* 64 collided among ~74 hot COM methods */
 unsigned long long g_perf_com_fast, g_perf_com_generic;
@@ -89,16 +175,21 @@ static int kind_of(CPU *c, uint64_t fn)
     }
     /* first call of this method: `this` is the object it is called on */
     int kind = NK_GENERIC;
+    const char *iface = NULL; int idx = -1; uint64_t vt = 0;
     void *self = (void *)(uintptr_t)c->rcx;
-    if (self && c->rcx > 0x10000 && w64_native_image(rd64(c->rcx))) kind = hp_native_classify(self, fn);
+    if (self && c->rcx > 0x10000 && w64_native_image(rd64(c->rcx)))
+        kind = hp_native_classify(self, fn, &iface, &idx, &vt);
     if (kind <= 0) kind = NK_GENERIC;
     pthread_mutex_lock(&g_kmu);
     h = (uint32_t)((fn * 0x9E3779B97F4A7C15ull) >> (64 - KBITS));
     for (uint32_t k = 0; k < (1u << KBITS); k++, h = (h + 1) & ((1u << KBITS) - 1)) {
         if (g_kinds[h].key == fn) break;
         if (!g_kinds[h].key) {
+            g_kinds[h].iface = iface;
+            g_kinds[h].vt = vt;
             g_kinds[h].kind = kind;
-            __atomic_store_n(&g_kinds[h].key, fn, __ATOMIC_RELEASE);
+            g_kinds[h].idx = idx;
+            __atomic_store_n(&g_kinds[h].key, fn, __ATOMIC_RELEASE);   /* meta first, key publishes it */
             break;
         }
     }
@@ -106,6 +197,25 @@ static int kind_of(CPU *c, uint64_t fn)
     t_kcache[ci].fn = fn; t_kcache[ci].kind = kind;
     if (kind != NK_GENERIC && w64_trace) w64_log("[native] %#llx kind %d", (unsigned long long)fn, kind);
     return kind;
+}
+
+/* inflight-v1, watchdog side: name a blocked COM method from its fn alone.
+ * Lock-free probe of the same hash (never g_kmu -- a stalled thread could
+ * be the one holding it); the acquire load of key pairs with the
+ * release-store that published the metadata. A fn with no entry is a first
+ * call still inside classification, or a method classification never saw:
+ * printed as ?[-1] kind=0 rather than guessed. */
+void w64_native_describe(uint64_t fn, char *out, size_t cap)
+{
+    const char *iface = NULL; int idx = -1, kind = 0; uint64_t vt = 0;
+    uint32_t h = (uint32_t)((fn * 0x9E3779B97F4A7C15ull) >> (64 - KBITS));
+    for (uint32_t k = 0; k < (1u << KBITS); k++, h = (h + 1) & ((1u << KBITS) - 1)) {
+        uint64_t key = __atomic_load_n(&g_kinds[h].key, __ATOMIC_ACQUIRE);
+        if (key == fn) { iface = g_kinds[h].iface; idx = g_kinds[h].idx; kind = g_kinds[h].kind; vt = g_kinds[h].vt; break; }
+        if (!key) break;
+    }
+    snprintf(out, cap, "COM %s[%d] kind=%d fn=%#llx vt=%#llx",
+             iface ? iface : "?", idx, kind, (unsigned long long)fn, (unsigned long long)vt);
 }
 
 typedef uint64_t (*ncall4_t)(uint64_t, uint64_t, uint64_t, uint64_t);
@@ -117,7 +227,12 @@ typedef uint64_t (*ncall_t)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, ui
  * avoiding 768-byte SeCpu<->CPU + XMM copy on thousands of per-frame D3D11 calls. */
 int w64_native_call_fast_r(uint64_t *r, uint64_t fn)
 {
-    if (__builtin_expect(!g_code_hi || fn < g_code_lo || fn >= g_code_hi, 0))
+    /* dxvk-modern-v2: hot COM methods live in libdxvk_d3d11.so, not
+     * libmain; the range list is a handful of entries, ready flag
+     * first so an uninitialised bridge falls to the generic path
+     * (which initialises it) instead of racing dl_iterate_phdr. */
+    if (__builtin_expect(!__atomic_load_n(&g_ranges_ready, __ATOMIC_ACQUIRE) ||
+                         !w64_ranges_code(g_ranges, g_nranges, fn), 0))
         return 0;
     uint32_t ci = (uint32_t)((fn >> 4) ^ (fn >> 13)) & 511u;
     int kind = 0;
@@ -131,24 +246,31 @@ int w64_native_call_fast_r(uint64_t *r, uint64_t fn)
             if (!key) return 0; /* first call of this method: classify on full path */
         }
     }
+    /* inflight-v1: record ONLY the calls this path actually executes
+     * (REG4/REG8), a few volatile stores each, no clock. Anything else
+     * falls through unrecorded and is recorded by the generic wrapper. */
     if (__builtin_expect(kind == NK_REG4, 1)) {
         com_fast_count();
+        w64_inflight_save_t sv = w64_inflight_enter(fn, r[4]);
         r[0] = ((ncall4_t)(uintptr_t)fn)(r[1], r[2], r[8], r[9]);
+        w64_inflight_leave(sv);
         r[4] += 8;
         return 1;
     }
     if (__builtin_expect(kind == NK_REG8, 0)) {
         com_fast_count();
         uint64_t sp = r[4];
+        w64_inflight_save_t sv = w64_inflight_enter(fn, sp);
         r[0] = ((ncall8_t)(uintptr_t)fn)(r[1], r[2], r[8], r[9],
                                          rd64(sp + 0x28), rd64(sp + 0x30), rd64(sp + 0x38), rd64(sp + 0x40));
+        w64_inflight_leave(sv);
         r[4] += 8;
         return 1;
     }
     return 0;
 }
 
-void w64_native_call(CPU *c, uint64_t fn)
+static void w64_native_call_inner(CPU *c, uint64_t fn)
 {
     __atomic_fetch_add(&g_perf_com_generic, 1, __ATOMIC_RELAXED);
     int kind = kind_of(c, fn);
@@ -184,7 +306,7 @@ void w64_native_call(CPU *c, uint64_t fn)
          * hp_native_present already logs failures and periodic counts. */
         static int gate;
         if (__atomic_fetch_add(&gate, 1, __ATOMIC_RELAXED) == 0)
-            w64_log("[dxgi] Present gate: first Present%s(sync %u, flags %#x) -> %#x",
+            w64_log_always("[gfx-proof] adreno660-v1 first Present%s(sync %u, flags %#x) -> %#x",
                     kind == NK_PRESENT1 ? "1" : "", AU(1), AU(2), (uint32_t)hr);
         c->rax = (uint64_t)(uint32_t)hr;
         break;
@@ -197,21 +319,21 @@ void w64_native_call(CPU *c, uint64_t fn)
      * call. Log only: no clamp, no desc edit. */
     case NK_CREATE_SC: {        /* (this, device, DXGI_SWAP_CHAIN_DESC*, out) */
         void **out = (void **)AP(3);
-        w64_log_error("[dxgi] CreateSwapChain req %ux%u fmt %u, %u buffers, effect %u, flags %#x, windowed %u, hwnd %#llx",
+        w64_log_always("[dxgi] CreateSwapChain req %ux%u fmt %u, %u buffers, effect %u, flags %#x, windowed %u, hwnd %#llx",
                 rd32(A(2)), rd32(A(2) + 4), rd32(A(2) + 16), rd32(A(2) + 40), rd32(A(2) + 64), rd32(A(2) + 68), rd32(A(2) + 56),
                 (unsigned long long)rd64(A(2) + 48));
         c->rax = ((ncall_t)(uintptr_t)fn)(A(0), A(1), A(2), A(3), A(4), A(5), A(6), A(7), A(8), A(9), A(10), A(11), A(12), A(13));
-        w64_log_error("[dxgi] CreateSwapChain -> %#x", (uint32_t)c->rax);
+        w64_log_always("[dxgi] CreateSwapChain -> %#x", (uint32_t)c->rax);
         if ((int32_t)c->rax >= 0 && out && *out) hp_swapchain_desc_log(*out, "CreateSwapChain");
         break;
     }
     case NK_CREATE_SC_HWND: {   /* (this, device, hwnd, DXGI_SWAP_CHAIN_DESC1*, fullscreen desc*, output, out) */
         void **out = (void **)AP(6);
-        w64_log_error("[dxgi] CreateSwapChainForHwnd %#llx: req %ux%u fmt %u, %u buffers, scaling %u, effect %u, flags %#x, fullscreen desc %s windowed %u",
+        w64_log_always("[dxgi] CreateSwapChainForHwnd %#llx: req %ux%u fmt %u, %u buffers, scaling %u, effect %u, flags %#x, fullscreen desc %s windowed %u",
                 (unsigned long long)A(2), rd32(A(3)), rd32(A(3) + 4), rd32(A(3) + 8), rd32(A(3) + 24), rd32(A(3) + 28),
                 rd32(A(3) + 32), rd32(A(3) + 40), A(4) ? "yes" : "no", A(4) ? rd32(A(4) + 16) : 1);
         c->rax = ((ncall_t)(uintptr_t)fn)(A(0), A(1), A(2), A(3), A(4), A(5), A(6), A(7), A(8), A(9), A(10), A(11), A(12), A(13));
-        w64_log_error("[dxgi] CreateSwapChainForHwnd -> %#x", (uint32_t)c->rax);
+        w64_log_always("[dxgi] CreateSwapChainForHwnd -> %#x", (uint32_t)c->rax);
         if ((int32_t)c->rax >= 0 && out && *out) hp_swapchain_desc_log(*out, "CreateSwapChainForHwnd");
         break;
     }
@@ -235,6 +357,16 @@ void w64_native_call(CPU *c, uint64_t fn)
         break;
     }
     c->rsp += 8;
+}
+
+/* inflight-v1: record before kind_of(), so even a first call blocked
+ * inside classification (QueryInterface on a wedged object) or in the
+ * method itself is named by the freeze dump, not just "COM method". */
+void w64_native_call(CPU *c, uint64_t fn)
+{
+    w64_inflight_save_t sv = w64_inflight_enter(fn, c->rsp);
+    w64_native_call_inner(c, fn);
+    w64_inflight_leave(sv);
 }
 
 /* ---- d3d11.dll / dxgi.dll ---- */
@@ -330,23 +462,29 @@ void *hp_dxvk_sem_create(uint32_t initial, uint32_t max)
 void hp_dxvk_sem_release(void *h) { w64_sem_release((uint64_t)(uintptr_t)h); }
 void hp_dxvk_event_set(void *h) { w64_sem_release((uint64_t)(uintptr_t)h); }
 void hp_dxvk_handle_close(void *h) { w64_handle_close((uint64_t)(uintptr_t)h); }
-/* DXVK also writes every line to stderr itself; on Android that goes nowhere, so the runtime log
- * (logcat) gets warnings and errors. */
+/* DXVK also writes every line to stderr itself; on Android that goes
+ * nowhere useful, so the runtime (Download) log gets the lines that
+ * decide a device test. dxvk-modern-v1: 3.2.1 device compatibility
+ * is Logger::info ("Found device:", "  Skipping: <reason>",
+ * "Creating device:", driver/feature dump, swapchain properties),
+ * so DXVK_LOG_LEVEL=info and those sparse info prefixes are
+ * forwarded, plus every warn/error. HP_DXVK_LOG overrides the floor
+ * (2 = all info, 3 = warn, 4 = error). */
 void hp_dxvk_log(int level, const char *line)
 {
 #ifdef __ANDROID__
-    static int min = -1;
-    if (min < 0) { const char *e = getenv("HP_DXVK_LOG"); min = e && *e ? atoi(e) : 4; }   /* 2 = info, 3 = warn, 4 = error */
-    /* fix-v1: the pipeline-cache / async-compiler / frame-latency lines are
-     * Logger::warn in the DXVK patches, so at the default error floor they
-     * only ever reached stderr.log and no runtime log proved whether the
-     * cache loaded or async compile ran. Whitelist exactly those sparse
-     * one-shot prefixes; everything else keeps the floor. */
-    if (level >= min ||
-        !strncmp(line, "hp: loaded VkPipelineCache", 26) ||
-        !strncmp(line, "hp: DXVK async pipeline compiler", 32) ||
-        !strncmp(line, "hp: SetMaximumFrameLatency", 26))
-        w64_log_error("[dxvk] %s", line);
+    /* adreno660-v1 sparse proof: backend logger runs at info, cerr is
+     * removed in both backends, and only one-shot device compatibility
+     * plus capped warn/error reach the exported log. */
+    static int min = -1; static int capped;
+    if (min < 0) { const char *e = getenv("HP_DXVK_LOG"); const char *v = getenv("W64_LOG");
+        min = e && *e ? atoi(e) : (v && *v && strcmp(v, "0") ? 2 : 3); }
+    if (strstr(line, "Found device:") || strstr(line, "Skipping:") ||
+        strstr(line, "Creating device:") || strstr(line, "Driver:") ||
+        strstr(line, "Vulkan:") || !strncmp(line, "hp: loaded VkPipelineCache", 26))
+        w64_log_always("[gfx-proof] %s", line);
+    else if (level >= min && __atomic_fetch_add(&capped, 1, __ATOMIC_RELAXED) < 60)
+        w64_log_always("[gfx-proof] %s", line);
 #else
     (void)level; (void)line;
 #endif

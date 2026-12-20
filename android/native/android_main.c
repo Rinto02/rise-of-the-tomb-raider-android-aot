@@ -1,5 +1,5 @@
 /*
- * android_main.c - SDL3 entry on Android for Rise of the Tomb Raider (RE Engine, DX11).
+ * android_main.c - SDL3 entry on Android for Rise of the Tomb Raider (DX11, AOT only).
  * SDLActivity calls SDL_main on its SDLThread with <game dir> <user dir>.
  */
 #define _GNU_SOURCE
@@ -28,6 +28,9 @@ int hp_wsi_has_window(void);
 void hp_wsi_set_screen(uint32_t w, uint32_t h);
 void hp_wsi_pause(int paused, int wait_ms);
 void hp_dxvk_save_pipeline_cache(void) __attribute__((weak));
+#ifndef ROTTR_DXVK19
+void rottr_dxvk_modern_init(void);
+#endif
 void rottrLoadCustomVulkanDriver(const char *tempDir);
 const char *rottrGetVulkanDriverSummary(void);
 const char *rottrGetDetectedGpu(void);
@@ -37,6 +40,10 @@ void w64_user32_key_state(int vk, int down);
 void w64_user32_mouse_pos(int x, int y);
 void w64_user32_raw_mouse(int dx, int dy, uint16_t buttons, int16_t wheel);
 void w64_user32_key(int vk, int down);
+void w64_user32_mouse_button(int btn, int down);
+void w64_user32_mouse_move(int x, int y, int dx, int dy);
+void w64_user32_mouse_wheel(int delta);
+void w64_rumble_current_motors(uint16_t *left, uint16_t *right);
 void w64_user32_click(int x, int y);
 void w64_user32_hold_frames(int n);
 void w64_user32_clear_input(void);
@@ -125,7 +132,7 @@ static void on_fault(int sig, siginfo_t *si, void *uc)
 
 void w64_shutdown(int code)
 {
-    w64_log("[android] exit %d", code);
+    { extern void w64_log_always(const char*, ...); w64_log_always("[gfx-proof] adreno660-v1 exit %d", code); }
     _exit(code);
 }
 
@@ -140,7 +147,7 @@ static void env_from_property(void)
         if (!eq) continue;
         *eq = 0;
         setenv(t, eq + 1, 1);
-        __android_log_print(ANDROID_LOG_INFO, "ROTTRRecomp", "env %s=%s", t, eq + 1);
+        /* loggers-off-v1: debug env echo removed */
     }
 }
 
@@ -150,7 +157,7 @@ static void *game_thread(void *arg)
     (void)arg;
     if (w64_load(w64_gamedir)) { w64_log("[android] cannot load the game from %s", w64_gamedir); g_rc = 2; return NULL; }
     g_rc = w64_run_entry();
-    w64_log("[android] game returned %d", g_rc);
+    { extern void w64_log_always(const char*, ...); w64_log_always("[gfx-proof] adreno660-v1 game returned %d", g_rc); }
     w64_shutdown(g_rc);
     return NULL;
 }
@@ -169,6 +176,7 @@ static void attach_surface(void)
 
 #define WM_ACTIVATEAPP 0x001C
 static void clear_held_input(void);   /* defined with the pad state below */
+static void stop_hw_rumble(void);
 
 static bool SDLCALL app_lifecycle_watch(void *userdata, SDL_Event *e)
 {
@@ -179,6 +187,7 @@ static bool SDLCALL app_lifecycle_watch(void *userdata, SDL_Event *e)
          * Present already parks in the WSI gate, and freezing guest threads
          * mid-lock is a hang risk for no proven gain. */
         w64_set_backgrounded(1);
+        stop_hw_rumble();   /* re2-wiring-v1: no pad rumble in background */
         clear_held_input();
         if (g_astream) {
             SDL_PauseAudioStreamDevice(g_astream);
@@ -373,6 +382,7 @@ static void gamepad_event(const SDL_Event *e)
         int s = find_pad_slot(e->gdevice.which);
         if (s >= 0) {
             pthread_mutex_lock(&g_pad_mu);
+            SDL_RumbleGamepad(g_pads[s], 0, 0, 0);
             SDL_CloseGamepad(g_pads[s]);
             g_pads[s] = NULL;
             memset(&g_hw_pads[s], 0, sizeof g_hw_pads[s]);
@@ -412,6 +422,56 @@ static void gamepad_event(const SDL_Event *e)
     pad_publish();
 }
 
+static void stop_hw_rumble(void)
+{
+    pthread_mutex_lock(&g_pad_mu);
+    for (int i = 0; i < MAX_HW_PADS; i++)
+        if (g_pads[i]) SDL_RumbleGamepad(g_pads[i], 0, 0, 0);
+    pthread_mutex_unlock(&g_pad_mu);
+}
+
+/* re2-wiring-v1: external mouse. SDL positions are already RENDER pixels
+ * (SDLSurface maps view -> render size, upscale-v1), so this only clamps
+ * and forwards: cursor pos + WM_MOUSEMOVE + raw input, buttons, wheel.
+ * Touch-synthesized and pen mouse ids are ignored (touch is the pad). */
+static int mouse_is_real(SDL_MouseID which)
+{
+    if (which == SDL_TOUCH_MOUSEID) return 0;
+#ifdef SDL_PEN_MOUSEID
+    if (which == SDL_PEN_MOUSEID) return 0;
+#endif
+    return 1;
+}
+static int clampi(int v, int hi) { return v < 0 ? 0 : hi > 0 && v >= hi ? hi - 1 : v; }
+static void mouse_event(const SDL_Event *e)
+{
+    static int logged;
+    if (e->type == SDL_EVENT_MOUSE_MOTION) {
+        if (!mouse_is_real(e->motion.which)) return;
+        if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+            w64_log_error("[input] re2-wiring-v1 external mouse id=%u render=%dx%d",
+                          (unsigned)e->motion.which, g_sw, g_sh);
+        w64_user32_mouse_move(clampi((int)e->motion.x, g_sw),
+                              clampi((int)e->motion.y, g_sh),
+                              (int)e->motion.xrel, (int)e->motion.yrel);
+    } else if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+               e->type == SDL_EVENT_MOUSE_BUTTON_UP) {
+        if (!mouse_is_real(e->button.which)) return;
+        w64_user32_mouse_pos(clampi((int)e->button.x, g_sw),
+                             clampi((int)e->button.y, g_sh));
+        int vk = e->button.button == SDL_BUTTON_RIGHT ? 2
+               : e->button.button == SDL_BUTTON_MIDDLE ? 4
+               : e->button.button == SDL_BUTTON_X1 ? 5
+               : e->button.button == SDL_BUTTON_X2 ? 6 : 1;
+        w64_user32_mouse_button(vk, e->button.down ? 1 : 0);
+    } else if (e->type == SDL_EVENT_MOUSE_WHEEL) {
+        if (!mouse_is_real(e->wheel.which)) return;
+        float y = e->wheel.y;
+        if (e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED) y = -y;
+        w64_user32_mouse_wheel((int)(y * 120.0f));
+    }
+}
+
 JNIEXPORT void JNICALL Java_com_rottr_android_RottrActivity_nativeSetPad(JNIEnv *env, jclass cls, jint buttons, jint lt, jint rt,
                                                                        jint lx, jint ly, jint rx, jint ry)
 {
@@ -447,13 +507,6 @@ JNIEXPORT void JNICALL Java_com_rottr_android_RottrActivity_nativeTap(JNIEnv *en
     if (pthread_create(&th, NULL, tap_thread, (void *)(uintptr_t)packed) == 0) pthread_detach(th);
 }
 
-JNIEXPORT void JNICALL Java_com_rottr_android_RottrActivity_nativeLook(JNIEnv *env, jclass cls, jfloat dx, jfloat dy)
-{
-    (void)env; (void)cls;
-    int mx = (int)(dx * (float)(g_sw > 0 ? g_sw : 1280) * 1.2f);
-    int my = (int)(dy * (float)(g_sh > 0 ? g_sh : 720) * 1.2f);
-    if (mx || my) w64_user32_raw_mouse(mx, my, 0, 0);
-}
 
 extern void w64_jit_stats(uint64_t *compiled_out, uint64_t *cached_out) __attribute__((weak));
 extern uint64_t hp_native_present_count(void) __attribute__((weak));
@@ -558,58 +611,27 @@ static int gpu_busy_percent(void)
     return pct;
 }
 
-/* HUD stats: {frames, EMA frame interval us, age of last present ms, GPU busy % (-1 = n/a)} */
+extern void rottr_winfg_stats(uint64_t *input, uint64_t *output, int *state);
+/* HUD stats: {frames, EMA frame interval us, age of last present ms, GPU busy % (-1 = n/a),
+ * winfg-v1 measured input presents, measured output presents, FG state 0/1/2} */
 JNIEXPORT jlongArray JNICALL Java_com_rottr_android_RottrActivity_nativeHudStats(JNIEnv *env, jclass cls)
 {
     (void)cls;
     uint64_t frames = 0, interval_us = 0;
     int64_t age_ms = -1;
     if (hp_frame_stats) hp_frame_stats(&frames, &interval_us, &age_ms);
-    jlong vals[4] = { (jlong)frames, (jlong)interval_us, (jlong)age_ms, (jlong)gpu_busy_percent() };
-    jlongArray out = (*env)->NewLongArray(env, 4);
-    if (out) (*env)->SetLongArrayRegion(env, out, 0, 4, vals);
+    uint64_t fg_in = 0, fg_out = 0; int fg_state = 0;
+    rottr_winfg_stats(&fg_in, &fg_out, &fg_state);
+    jlong vals[7] = { (jlong)frames, (jlong)interval_us, (jlong)age_ms, (jlong)gpu_busy_percent(),
+                      (jlong)fg_in, (jlong)fg_out, (jlong)fg_state };
+    jlongArray out = (*env)->NewLongArray(env, 7);
+    if (out) (*env)->SetLongArrayRegion(env, out, 0, 7, vals);
     return out;
 }
 
 
-/* HUD badge: actual running Vulkan driver name, derived from the loader summary
- * (custom driver name as imported, bundled Turnip, or system driver). */
-JNIEXPORT jstring JNICALL Java_com_rottr_android_RottrActivity_nativeHudBadge(JNIEnv *env, jclass cls)
-{
-    (void)cls;
-    const char *sum = rottrGetVulkanDriverSummary();
-    char badge[64] = "VULKAN";
-    if (sum) {
-        const char *custom = strstr(sum, "Custom '");
-        if (custom) {
-            const char *start = custom + 8;
-            const char *end = strchr(start, '\'');
-            size_t n = end ? (size_t)(end - start) : strlen(start);
-            if (n >= sizeof(badge)) n = sizeof(badge) - 1;
-            memcpy(badge, start, n);
-            badge[n] = '\0';
-        } else if (strstr(sum, "Mesa Turnip")) {
-            snprintf(badge, sizeof(badge), "TURNIP");
-        } else if (strstr(sum, "System")) {
-            snprintf(badge, sizeof(badge), "SYSTEM VK");
-        }
-    }
-    return (*env)->NewStringUTF(env, badge);
-}
-
-JNIEXPORT jint JNICALL Java_com_rottr_android_RottrActivity_nativeInputContext(JNIEnv *env, jclass cls)
-{
-    (void)env; (void)cls;
-    extern int w64_user32_input_context(void);
-    return w64_user32_input_context();
-}
-
-JNIEXPORT void JNICALL Java_com_rottr_android_RottrActivity_nativeMouseButton(JNIEnv *env, jclass cls, jint btn, jboolean down)
-{
-    (void)env; (void)cls;
-    extern void w64_user32_mouse_button(int btn, int down);
-    w64_user32_mouse_button((int)btn, down ? 1 : 0);
-}
+/* re2-wiring-v1: uncalled nativeLook/nativeMouseButton/nativeInputContext/
+ * nativeHudBadge JNI deleted (zero Java callers; mouse is the SDL loop). */
 
 /* rumble-v1: the activity polls this every 25 ms on the main looper --
  * atomic loads and the amplitude mapping, nothing else -- so guest
@@ -617,7 +639,28 @@ JNIEXPORT void JNICALL Java_com_rottr_android_RottrActivity_nativeMouseButton(JN
 JNIEXPORT jint JNICALL Java_com_rottr_android_RottrActivity_nativeRumbleAmplitude(JNIEnv *env, jclass cls)
 {
     (void)env; (void)cls;
-    return w64_rumble_current_amplitude();
+    int amp = w64_rumble_current_amplitude();   /* counters either way */
+    /* re2-wiring-v1: a real hardware pad rumbles itself (heavy-only
+     * motor speeds, renewed by this 25 ms poll) and the phone stays
+     * silent; no pad = the proven phone vibrator path unchanged. */
+    uint16_t left, right;
+    w64_rumble_current_motors(&left, &right);
+    int hw = 0;
+    pthread_mutex_lock(&g_pad_mu);
+    for (int i = 0; i < MAX_HW_PADS; i++)
+        if (g_pads[i]) {
+            hw = 1;
+            SDL_RumbleGamepad(g_pads[i], left, right,
+                              (left || right) ? 100 : 0);
+        }
+    pthread_mutex_unlock(&g_pad_mu);
+    if (hw && (left || right)) {
+        static int logged;
+        if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+            w64_log_error("[rumble] re2-wiring-v1 physical-pad rumble left=%u right=%u (phone silent)",
+                          left, right);
+    }
+    return hw ? 0 : amp;
 }
 
 /* rumble-v1 init marker into runtime.log (the log the user returns), not
@@ -687,136 +730,65 @@ static void mkdirs(const char *path)
     mkdir(buf, 0777);
 }
 
-/* Seed rottr_config.ini into <userdir>/game_overlay/ on first run or whenever the user
- * switches Resolution, Graphics Preset, or FPS cap in the launcher (original PC folder stays RO).
- * Uses exact RE Engine DX11 INI keys & inverted boolean indices (0 = On, 1 = Off) verified on device. */
-static void seed_rottr_config(const char *userdir, int sw, int sh, int fps_cap, const char *preset)
+#ifdef ROTTR_DXVK19
+/* a6xx-conservative-v1 (issue #1, Adreno 660 black screen, libmain19
+ * ONLY -- the modern backend and every 7xx/8xx phone keep today's exact
+ * settings). CI55 evidence: bundled Turnip loads, device/swapchain/first
+ * frames succeed, then the game stalls with CPU/GPU near idle waiting on
+ * one unnamed thread. Cause is unproven; what IS proven in
+ * gfx/dxvk/prepare.py is that the 1.9 backend runs this phone on defaults
+ * tuned on a much newer Adreno, none of them upstream DXVK behaviour:
+ *   HP_DXVK_NO_ROBUST    unset = robustBuffer/ImageAccess OFF on Android
+ *                        ("0" is the value that re-enables the bounds
+ *                        checks: hpNoRobust = empty || != "0")
+ *   HP_DXVK_TBDR_OPT     default 1 = deferred-clear selection, store-op
+ *                        none, fullscreen-overwrite dont-care, and the
+ *                        RP-safe deferred implicit flush derived from it
+ *   HP_DXVK_RP_OPT       default 2 = self-subpass dependency omitted and
+ *                        external dependency stages narrowed
+ *   HP_DXVK_IMPLICIT_FLUSH set to 0 above = no timer-driven flush at a
+ *                        render-target change
+ *   HP_DXVK_EDS          unset = VK_EXT_extended_dynamic_state kept
+ *                        ("0" disables the extension)
+ * On Adreno 6xx only, all five go back to the conservative upstream
+ * behaviour before any DXVK device exists. This is barriers / robust
+ * access / submission boundaries, NOT graphics quality: resolution,
+ * preset, textures and effects are untouched, and async pipeline
+ * compilation stays on (disabling it would confound the test and add
+ * hitches; inflight-v1 names a pipeline-cache lock if that is the wait).
+ * overwrite=1 so the HP_DXVK_IMPLICIT_FLUSH=0 default above cannot win.
+ * Detection mirrors vk_driver.cpp isTurnipAutoGpu: "adreno", then the
+ * first digit after it ('6' = 6xx), so "Adreno (TM) 660" and
+ * "Adreno660v2" both match and 7xx/8xx never do. */
+static void a6xx_conservative_profile(void)
 {
-    char dir[1400], p[1500], mp[1500];
-    snprintf(dir, sizeof dir, "%s/game_overlay", userdir);
-    mkdirs(dir);
-    snprintf(p, sizeof p, "%s/rottr_config.ini", dir);
-    snprintf(mp, sizeof mp, "%s/.cfg_rottr_v9", userdir);
-    long pages = sysconf(_SC_PHYS_PAGES), ps = sysconf(_SC_PAGESIZE);
-    uint64_t ram = (pages > 0 && ps > 0) ? (uint64_t)pages * (uint64_t)ps : (8ull << 30);
-    const char *panvk_env = getenv("ROTTR_PANVK");
-    int is_panvk = (panvk_env && panvk_env[0] == '1');
-    int low_ram = (ram <= (9ull << 30)) || is_panvk;
-    int is_low = (preset && strcmp(preset, "low") == 0);
-    int is_high = (preset && strcmp(preset, "high") == 0);
-    const char *il_env = getenv("HP_ROTTR_INTERLACED");
-    /* Use RE Engine native temporal Interlaced rendering by default on Low, and on <=8 GB / 30 FPS
-     * mobile thermal profiles at Balanced/900p+ (cuts G-buffer & deferred lighting ~42% while TAA
-     * reconstructs a crisp frame; >=12 GB flagships like Odin 3 stay full Progressive). */
-    int auto_il = is_low || is_panvk || (low_ram && (fps_cap == 30 || sw >= 1600));
-    int rmethod = (il_env && *il_env) ? (atoi(il_env) != 0 ? 1 : 0) : (auto_il ? 1 : 0);
-    const char *fsr_env = getenv("HP_ROTTR_FSR");
-    int fsr_ovr = (fsr_env && *fsr_env) ? atoi(fsr_env) : -1;
-    char want_sig[128], have_sig[128] = "";
-    snprintf(want_sig, sizeof want_sig, "%s:%d:%dx%d:r%d:p%d:m%d:f%d:core1\n",
-             preset ? preset : "balanced", fps_cap, sw, sh, low_ram, is_panvk, rmethod, fsr_ovr);
-    FILE *mf = fopen(mp, "rb");
-    if (mf) {
-        size_t n = fread(have_sig, 1, sizeof have_sig - 1, mf);
-        have_sig[n] = 0;
-        fclose(mf);
-    }
-    if (access(p, F_OK) == 0 && strcmp(have_sig, want_sig) == 0) return;
-
-    int res_idx = 0;
-    for (int i = 0, mw = 0, mh = 0; w64_user32_mode(i, &mw, &mh); i++) {
-        if (mw == sw && mh == sh) res_idx = i;
-    }
-
-    /* Default: Balanced.
-     * - >=12 GB flagships (e.g. Odin 3 / Adreno 830): full Progressive, 3 GB tex, 8x AF, High mesh/shadows,
-     *   HBAO+, Mid Volumetrics, SSR, SSSS, Contact Shadows, FXAA+TAA, FSR Ultra Quality.
-     * - <=8 GB devices (e.g. Tab S8 Ultra / Adreno 730): mobile thermal Balanced — High 1 GB tex, 8x AF,
-     *   Mid mesh, 512px Shadows + Shadow Cache, SSAO, Low Volumetrics, Bloom, TAA, Lens Distortion off
-     *   (sharper + faster), Interlaced + resolution-scaled FSR (UQ @ <=720p, Quality @ 900p, Balanced @ 1080p+)
-     *   for sustained locked 30 fps even at 900p/1080p under Snapdragon 8 Gen 1 thermal equilibrium. */
-    int tex = 5, samp = 4, mesh = 2, aa = 3, shd = 3, ao = 2, flare = 0;
-    int vol = 1, refl = 0, ssss = 0, dof = 1, lens = 2, cshd = 0, part = 0, fsr = 1;
-    if (is_low) {
-        /* 0.25 GB textures on <=8 GB devices (avoids LMK kills), 1 GB on >=12 GB + 2x AF + FSR. */
-        tex = low_ram ? 1 : 3; samp = 2; mesh = 1; aa = 1; shd = 1; ao = 0; flare = 1;
-        vol = 0; refl = 1; ssss = 1; dof = 1; lens = 0; cshd = 1; part = 1;
-        fsr = (low_ram && sw >= 1920) ? 3 : 2;
-    } else if (is_high) {
-        /* High PC fidelity: 4 GB textures (2 GB on <=8 GB RAM), 16x AF, HBAO+, SSR, Volumetrics. */
-        tex = low_ram ? 4 : 6; samp = 5; mesh = low_ram ? 2 : 3; aa = 3;
-        shd = low_ram ? 2 : 4; ao = 2; flare = 0; vol = low_ram ? 1 : 2;
-        refl = 0; ssss = 0; dof = 0; lens = 2; cshd = 0; part = 0;
-        fsr = (low_ram && sw >= 1920) ? 1 : 0;
-    } else if (low_ram) {
-        /* Light Balanced: mobile-thermal balanced even on 12 GB (device proof: flagship
-         * balanced at 720p pins GPU 100%, 16-26 FPS, 42C). Lighter tex/shadow/AO/FSR. */
-        tex = 3; samp = 3; mesh = 1; aa = 2; shd = 1; ao = 1; flare = 1;
-        vol = 0; refl = 1; ssss = 1; dof = 1; lens = 0; cshd = 1; part = 1;
-        fsr = (sw >= 1920) ? 3 : (sw >= 1500) ? 2 : 1;
-    }
-    if (is_panvk && tex > 2) tex = 2; /* PanVK: cap texture pool at 0.5 GB to avoid ~2.7 GB VRAM OOM */
-    if (fsr_ovr >= 0 && fsr_ovr <= 4) fsr = fsr_ovr;
-    /* Always use PCFrame_Rate=2 (Variable) in the game so the precision monotonic pacer in
-     * hp_native_present() is the single source of truth for 30/60 FPS pacing (avoids double-limiting
-     * with the game's FIXING30 sleeper and prevents 150-300 fps menu thermal spikes on 120 Hz MAILBOX). */
-    int fr = 2;
-    FILE *f = fopen(p, "wb");
-    if (!f) return;
-    fprintf(f,
-        "[Render]\r\n"
-        "Capability=DirectX11\r\n"
-        "TargetPlatform=DirectX11\r\n"
-        "MainMenu=True\r\n"
-        "LastCrashReport=\r\n"
-        "[RenderConfig]\r\n"
-        "RenderConfigEnable=True\r\n"
-        "NormalWindowResolution=%d,%d\r\n"
-        "FullScreenMode=False\r\n"
-        "WindowMode=Borderless\r\n"
-        "VSync=False\r\n"
-        "FramerateSetting=%s\r\n"
-        "PCDXver=DirectX11\r\n"
-        "PCColorSpace=0\r\n"
-        "PCWindowMode=2\r\n"
-        "PCResolution=%d\r\n"
-        "PCRefreshRate=0\r\n"
-        "PCFrame_Rate=%d\r\n"
-        "PCVSync=1\r\n"
-        "PCRenderingMethod=%d\r\n"
-        "PCImage_Quality=5\r\n"
-        "PCTextureQuality=%d\r\n"
-        "PCSamplerQuality=%d\r\n"
-        "PCMeshQuality=%d\r\n"
-        "PCAntiAliasing=%d\r\n"
-        "PCMotionBlurEnable=1\r\n"
-        "PCShadowQuality=%d\r\n"
-        "PCShadowCacheEnable=0\r\n"
-        "PCAOSetting=%d\r\n"
-        "PCBloomEnable=0\r\n"
-        "PCLensFlareEnable=%d\r\n"
-        "PCVolumeLight=%d\r\n"
-        "PCReflection=%d\r\n"
-        "PCSSSS=%d\r\n"
-        "PCDOF=%d\r\n"
-        "PCLensDistortion=%d\r\n"
-        "PCFilmGrainNoise=1\r\n"
-        "PCContactShadow=%d\r\n"
-        "PCParticleLight=%d\r\n"
-        "PCGIReflection=0\r\n"
-        "PCRaytracingReflection=0\r\n"
-        "PCFidelityFXResolution=%d\r\n"
-        "PCRaytracingAO=0\r\n"
-        "[Display]\r\n"
-        "HDRmode=0\r\n",
-        sw, sh, "VARIABLE",
-        res_idx, fr, rmethod, tex, samp, mesh, aa, shd, ao, flare, vol, refl, ssss, dof, lens, cshd, part, fsr);
-    fclose(f);
-    mf = fopen(mp, "wb");
-    if (mf) { fputs(want_sig, mf); fclose(mf); }
-    w64_log("[android] wrote rottr_config.ini (DX11 Borderless %dx%d, preset=%s, %d fps, rmethod=%d, fsr=%d, tex=%d, low_ram=%d)",
-            sw, sh, preset ? preset : "balanced", fps_cap, rmethod, fsr, tex, low_ram);
+    const char *gpu = rottrGetDetectedGpu();
+    if (!gpu) return;
+    const char *p = strcasestr(gpu, "adreno");
+    if (!p) return;
+    for (p += 6; *p && (*p < '0' || *p > '9'); p++) {}
+    if (*p != '6') return;
+    setenv("HP_DXVK_NO_ROBUST", "0", 1);
+    setenv("HP_DXVK_TBDR_OPT", "0", 1);
+    setenv("HP_DXVK_RP_OPT", "0", 1);
+    setenv("HP_DXVK_IMPLICIT_FLUSH", "0", 1); /* a6xx-v2: CI56 flush=1 stalled earlier (11 vs 36 presents) in OMSetRenderTargets, whose first step is FlushImplicit */
+    setenv("HP_DXVK_EDS", "0", 1);
+    /* a6xx-v3 (issue #1, CI62 660 + CI62 650 logs): both phones stall at
+     * 11 presents with the render thread blocked inside UpdateSubresource
+     * (DeviceContext slot 48, seq unchanged across dumps) while the OMSet
+     * stage counters are balanced 284/284 -- the render-target flush is
+     * exonerated. The first step of UpdateSubresource is FlushImplicit,
+     * an optional optimisation flush; skip it (and ExecuteCommandList's)
+     * on 6xx. dxvk-stage-v2 counters below name whether the stall then
+     * moves into the base update itself. */
+    setenv("HP_DXVK_FULL_NO_IFLUSH", "1", 1);
+    /* a6xx-v4 (issue #1 CI65 650): first Present OK, then DEVICE_RESET;
+     * clean install was async-compiling pipelines. Disable async on 6xx
+     * only; device-reset-v1 capture names the reason if it still resets. */
+    setenv("DXVK_ASYNC", "0", 1);
+    w64_log_always("[gfx-proof] a6xx-conservative-v4 robust=on tbdr=0 rp-opt=0 implicit-flush=0 full-no-iflush=1 eds=0 async=0 gpu=%s", gpu);
 }
+#endif
 
 __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
 {
@@ -826,17 +798,28 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     mkdir(w64_userdir, 0777);
     { extern void rottr_reg_defaults(void); rottr_reg_defaults(); } /* real registry.dat, now that userdir is known */
     session_init();   /* crash.txt = no-crash for THIS session, before anything can fault */
+    /* dxvk-modern-v1: 3.2.1 has no DXVK_STATE_CACHE_PATH (that was
+     * 1.9); its shader cache is DXVK_SHADER_CACHE_PATH, set by Java
+     * to the versioned per-driver dxvk321 namespace. Log level info
+     * because device compatibility ("Found device" / "Skipping:
+     * <reason>") is Logger::info in 3.2.1 and must be visible in
+     * the exported log on the first device test; hp_dxvk_log
+     * forwards the sparse identity/compat/presenter info lines plus
+     * warn/error, so gameplay does not flush shader chatter.
+     * GPU profiler dropped in this build (it was DXVK-1.9-internal),
+     * so no HP_GPU_PROF default and no 1-in-300 hitch. */
+#ifdef ROTTR_DXVK19
     setenv("DXVK_STATE_CACHE_PATH", w64_userdir, 0);
     setenv("DXVK_LOG_PATH", w64_userdir, 0);
-    /* Boot stage (no first Present yet): DXVK info log on, so a stuck
-     * Vulkan/device init is visible in the exported log instead of silence.
-     * Revisit errors-only once menu/gameplay are device-verified. */
-    setenv("DXVK_LOG_LEVEL", "warn", 0); /* load-v1: info flushed shader lines during loading */
-    /* perf-v1: existing DXVK GPU profiler, one timestamped snapshot frame
-     * per 300 presents (one hitch) naming the expensive passes; plus the
-     * [perf] present split this decides GPU-pass vs CPU submission.
-     * Diagnostic: remove once the frame limiter is proven. */
-    setenv("HP_GPU_PROF", "1", 0);
+    setenv("DXVK_LOG_LEVEL", "none", 0); /* loggers-off-v1 */
+    /* loggers-off-v1: no HP_GPU_PROF default (opt-in only) */
+    setenv("HP_DXVK_IMPLICIT_FLUSH", "0", 0);
+#else
+    setenv("DXVK_SHADER_CACHE_PATH", w64_userdir, 0);
+    setenv("DXVK_LOG_PATH", w64_userdir, 0);
+    setenv("DXVK_LOG_LEVEL", "none", 0); /* loggers-off-v1 */
+    setenv("ROTTR_DXVK_EXE_PATH", "ROTTR/ROTTR.exe", 0);
+#endif
     {
         const char *mcache_env = getenv("ROTTR_MESA_CACHE_DIR");
         char mcache[1200];
@@ -848,8 +831,8 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         setenv("MESA_SHADER_CACHE_DIR", mcache, 0);
         setenv("XDG_CACHE_HOME", mcache, 0);
     }
-    /* Avoid unnecessary mid-frame render-pass splits on tile-based mobile GPUs (Adreno/Mali). */
-    setenv("HP_DXVK_IMPLICIT_FLUSH", "0", 0);
+    /* HP_DXVK_IMPLICIT_FLUSH was a 1.9 local patch; 3.2.1 dynamic
+     * rendering owns its own submission boundaries. */
     {
         char errp[1200];
         snprintf(errp, sizeof errp, "%s/stderr.log", w64_userdir);
@@ -858,7 +841,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
          * log: two launches, only the second one's marker survived). */
         if (freopen(errp, "a", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
     }
-    fprintf(stderr, "===== launch =====\n[core] core-only-v1 load-v1 hang-v2 fix=fix-v1 session=%s (invalid semaphore rejected like Windows, full harvest)\n", g_session);
+    fprintf(stderr, "===== launch =====\n[core] core-only-v1 load-v1 hang-v2 fix=fix-v1 loggers-off-v2 adreno660-v1=bundled-turnip-extract+sparse-proof stall-watch-v1=default-sparse session=%s (invalid semaphore rejected like Windows, full harvest)\n", g_session);
     fflush(stderr);
     /* Boot verbose until first Present (core.c); freeze watchdog stays armed after. */
     {
@@ -886,7 +869,13 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
 
     /* Load selected Vulkan driver (Auto Adreno-6xx Turnip / System / Custom user .zip/.so) BEFORE DXVK init. */
     const char *vk_tmp = getenv("ROTTR_VK_TEMP_DIR");
+#ifndef ROTTR_DXVK19
+    rottr_dxvk_modern_init();   /* wire both DXVK 3.2.1 libraries before driver selection */
+#endif
     rottrLoadCustomVulkanDriver(vk_tmp ? vk_tmp : w64_userdir);
+#ifdef ROTTR_DXVK19
+    a6xx_conservative_profile();   /* GPU is detected now; no DXVK device exists yet */
+#endif
     int is_panvk = (rottrGetVulkanDriverSummary() && strcasestr(rottrGetVulkanDriverSummary(), "panvk"))
                 || (rottrGetDetectedGpu() && strcasestr(rottrGetDetectedGpu(), "panvk"));
     if (is_panvk) {
@@ -904,6 +893,8 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         if (cf) {
             /* core-only-v1: no forced MSAA/barriers/latency/cache/compiler
              * lines (DXVK defaults); only low-RAM/PanVK memory caps stay.
+             * dxgi.maxDeviceMemory verified present in 3.2.1
+             * (src/dxgi/dxgi_options.cpp), so it is kept.
              * Rewritten every launch so a stale conf cannot re-force them. */
             if (is_panvk) {
                 fprintf(cf,
@@ -939,7 +930,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     setenv("W64_SCREEN", scr, 1);
     { extern void w64_reg_dump_game(const char *); w64_reg_dump_game("boot"); }
     { extern void rottr_purge_forced_gfx(void); rottr_purge_forced_gfx(); }
-    seed_rottr_config(w64_userdir, g_sw, g_sh, fps_cap, preset);
+    { extern void rottr_apply_gfx_preset(const char *, int, int); rottr_apply_gfx_preset(preset, g_sw, g_sh); } /* gfx-real-v1 */
     { extern void w64_seed_profile(void); w64_seed_profile(); }
     /* Continue/New Game freeze fix: scan the FUSE saves dir for Steam
      * RemoteStorage NOW, on a worker thread, long before the menu can be
@@ -951,7 +942,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     /* fix-v1: one always-emitted session line (the w64_log diag lines below
      * vanish under W64_LOG=0), so every exported log names its build batch,
      * session, render size, cap, CPU count and driver. */
-    w64_log_error("[diag] fix=fix-v1 session=%s render=%dx%d preset=%s cap=%d cpus=%ld gpu=%s driver=%s",
+    w64_log_always("[gfx-proof] adreno660-v1 fix=fix-v1 session=%s render=%dx%d preset=%s cap=%d cpus=%ld gpu=%s driver=%s",
                   g_session, g_sw, g_sh, preset, fps_cap, sysconf(_SC_NPROCESSORS_ONLN),
                   rottrGetDetectedGpu() ? rottrGetDetectedGpu() : "?",
                   rottrGetVulkanDriverSummary() ? rottrGetVulkanDriverSummary() : "?");
@@ -990,6 +981,10 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         case SDL_EVENT_GAMEPAD_ADDED: case SDL_EVENT_GAMEPAD_REMOVED: case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
         case SDL_EVENT_GAMEPAD_BUTTON_UP: case SDL_EVENT_GAMEPAD_AXIS_MOTION:
             gamepad_event(&e);
+            break;
+        case SDL_EVENT_MOUSE_MOTION: case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        case SDL_EVENT_MOUSE_BUTTON_UP: case SDL_EVENT_MOUSE_WHEEL:
+            mouse_event(&e);
             break;
         case SDL_EVENT_WINDOW_RESTORED:
         case SDL_EVENT_WINDOW_SHOWN:

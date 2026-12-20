@@ -12,21 +12,32 @@
     <string name="btn_clear_jit_cache">Clear AOT Cache (%1$s)</string>
     <string name="btn_copy_log">Copy Runtime Log</string>
     <string name="btn_export_log">Export Log to Download</string>
+    <string name="btn_export_saves">Export Saves to Download</string>
     <string name="setting_preset">Preset: %1$s</string>
-    <string name="preset_low">Low · Interlaced</string>
-    <string name="preset_balanced">Balanced · 1–3 GB Tex</string>
-    <string name="preset_high">High · 2–4 GB Tex</string>
+    <string name="preset_low">Low</string>
+    <string name="preset_balanced">Balanced</string>
+    <string name="preset_high">High</string>
     <string name="setting_res">Resolution: %1$s</string>
-    <string name="res_540p">540p · 960 px</string>
-    <string name="res_720p">720p · 1280 px</string>
-    <string name="res_900p">900p · 1600 px</string>
-    <string name="res_1080p">1080p · 1920 px</string>
     <string name="res_native">Native</string>
+    <string name="setting_aa">Anti-Aliasing: %1$s</string>
+    <string name="aa_fxaa">FXAA</string>
+    <string name="aa_smaa">SMAA</string>
+    <string name="setting_motion_blur">Motion Blur: %1$s</string>
+    <string name="setting_dof">Depth of Field: %1$s</string>
     <string name="setting_fps">Frame Rate: %1$s</string>
     <string name="fps_30">30 FPS · Cooler</string>
     <string name="fps_60">60 FPS</string>
     <string name="fps_90">90 FPS</string>
     <string name="fps_120">120 FPS</string>
+    <string name="setting_winfg">Win-FG x2: %1$s</string>
+    <string name="setting_upscale">Upscaling: %1$s</string>
+    <string name="upscale_sgsr1">SGSR1</string>
+    <string name="upscale_fsr1">FSR1</string>
+    <string name="setting_sharpen">Sharpen: %1$s</string>
+    <string name="sharpen_low">Low</string>
+    <string name="sharpen_default">Default</string>
+    <string name="sharpen_high">High</string>
+    <string name="setting_language">Language: %1$s</string>
     <string name="setting_driver">Vulkan Driver: %1$s</string>
     <string name="drv_auto">Auto</string>
     <string name="drv_turnip">Bundled Turnip</string>
@@ -40,6 +51,9 @@
     <string name="hud_on">On</string>
     <string name="hud_off">Off</string>
     <string name="setting_touch">Touch Controls: %1$s</string>
+    <string name="setting_camera_stick">Camera Stick (Gameplay): %1$s</string>
+    <string name="camera_stick_shown">Shown</string>
+    <string name="camera_stick_hidden">Hidden</string>
     <string name="touch_on">Always On</string>
     <string name="sec_gamepad">Gamepad &amp; Touch Controller</string>
     <string name="setting_gamepad">Gamepad: %1$s</string>
@@ -62,6 +76,9 @@
     <string name="status_source_internal">Internal storage</string>
     <string name="status_source_sdcard">SD card</string>
     <string name="status_source_hub">OBB</string>
+    <string name="status_source_media">Android/media</string>
+    <string name="status_duplicate_copies">Duplicate copies found. Active: %1$s\nNot used (delete manually to free space; the app never deletes game copies itself):%2$s</string>
+    <string name="status_already_installed">Game already installed at %1$s — importing again would create a duplicate. Delete/move that copy first, or just press Start.</string>
     <string name="status_no_data">No game data yet. Import your PC copy of Rise of the Tomb Raider or copy it via USB/SD card.</string>
     <string name="status_jit_cache_cleared">AOT code cache cleared. The game will precompile again on next launch.</string>
     <string name="status_jit_cache_empty">empty</string>
@@ -74,18 +91,35 @@
     <string name="status_pack_unreadable_err">Data pack could not be read: %1$s</string>
     <string name="progress_extracting">Extracting data pack: %1$s … %2$.2f / %3$.2f GB%4$s</string>
     <string name="progress_copying">Copying %1$s … %2$.2f / %3$.2f GB%4$s</string>
-    <string name="help_text">Requires your own PC copy of Rise of the Tomb Raider (containing ROTTR.exe and .tiger data archives; approx. 25 GB).\n\nImport target (%1$s, %2$.1f GB free):\n%3$s\n\nYou can also copy the PC folder directly via USB/SD card into any external app folder listed above or OBB folder:\n%4$s\n\nPrivate saves (app storage, migrated automatically):\n%5$s\n\nConfig overlay and AOT cache:\n%6$s</string>
+    <string name="help_text">Requires your own PC copy of Rise of the Tomb Raider (ROTTR.exe + .tiger archives; approx. 25 GB).
+
+Choose ONE location (doing both creates a duplicate; only the first found is used):
+(A) Import: copies into app storage (%1$s, %2$.1f GB free):
+%3$s
+Delete the original only after the game reaches the menu; keep your PC copy safe elsewhere.
+(B) Move (do not copy) the folder to:
+%5$s
+No import needed; detected there for mods/DLC. OBB also works:
+%4$s
+
+Saves are always in private app storage (never SD/Android/media — media saves slowed the game):
+%6$s
+
+Warning: uninstalling deletes the game copy (including Android/media) and saves. Export saves first.
+
+Config overlay and AOT cache:
+%7$s</string>
     <string name="imp_missing_files">ROTTR.exe and .tiger data archives are missing in this folder. Select your Rise of the Tomb Raider PC installation folder.</string>
     <string name="imp_low_space">Not enough free storage: %1$.1f GB required, %2$.1f GB free.</string>
     <string name="imp_low_space_extract">Not enough free storage to extract: %1$.1f GB required, %2$.1f GB free.</string>
     <string name="imp_cancelled">Import cancelled.</string>
     <string name="imp_extract_cancelled">Extraction cancelled.</string>
-    <string name="imp_done">Import complete: %1$d files, %2$.2f GB.</string>
+    <string name="imp_done">Import complete: %1$d files, %2$.2f GB. The game now runs from the imported copy — once it reaches the menu you can delete the original folder to free the duplicate space. Warning: uninstalling the app deletes the imported copy and your saves, so keep your PC copy safe somewhere.</string>
     <string name="imp_failed">Import failed: %1$s</string>
     <string name="imp_extract_failed">Extraction failed: %1$s</string>
     <string name="imp_pack_no_exe">The data pack does not contain ROTTR.exe and .tiger data archives.</string>
     <string name="imp_pack_incomplete">The data pack is incomplete (missing ROTTR.exe or .tiger data archives).</string>
-    <string name="imp_pack_done">Data pack extracted: %1$.2f GB.</string>
+    <string name="imp_pack_done">Data pack extracted: %1$.2f GB. Once the game reaches the menu you can delete the ZIP to free the duplicate space. Warning: uninstalling the app deletes the imported copy and your saves.</string>
     <string name="imp_zip_eof">unexpected end of ZIP file</string>
     <string name="imp_zip_too_small">file too small for ZIP</string>
     <string name="imp_zip_no_cd">no ZIP central directory found</string>
@@ -124,13 +158,18 @@
     <string name="title_rise_of_the">RISE OF THE</string>
     <string name="title_tomb_raider">TOMB RAIDER</string>
     <string name="tap_to_start">▶  Tap to Start / Launch Game  »</string>
-    <string name="build_info">Build: v%1$s-unofficial-release\nGraphics API: Vulkan · D3D11 via DXVK-Native\nCommunity Port · Not affiliated with Square Enix or Eidos-Montréal</string>
+    <string name="build_info">Build: v%1$s-unofficial-release
+Graphics API: Vulkan · D3D11 translated to Vulkan
+Community Port · Not affiliated with Square Enix or Eidos-Montréal</string>
     <string name="menu_graphics">Graphics</string>
     <string name="menu_controls">Controls</string>
     <string name="menu_exit">Exit</string>
     <string name="menu_options">Options</string>
     <string name="sec_launcher">Launcher Customization</string>
     <string name="status_log_downloaded">Log saved to Download/%1$s (%2$d KB).</string>
+    <string name="status_saves_exported">Saves exported to Download/%1$s (%2$d files).</string>
+    <string name="status_no_saves">No save files found yet.</string>
+    <string name="status_saves_export_failed">Save export failed: %1$s</string>
     <string name="menu_start">Start</string>
     <string name="btn_close">Close</string>
     <string name="pad_hints">A&#160;&#160;Select&#160;&#160;&#160;&#160;B&#160;&#160;Back&#160;&#160;&#160;&#160;LB / RB&#160;&#160;Section&#160;&#160;&#160;&#160;← →&#160;&#160;Change</string>
@@ -142,10 +181,18 @@
     <string name="preview_caption">Touch layout preview: move stick, weapon chip, camera stick and action arc</string>
     <string name="label_preset">Preset</string>
     <string name="label_resolution">Resolution</string>
+    <string name="label_aa">Anti-Aliasing</string>
+    <string name="label_motion_blur">Motion Blur</string>
+    <string name="label_dof">Depth of Field</string>
     <string name="label_framerate">Frame Rate</string>
+    <string name="label_winfg">Win-FG x2</string>
+    <string name="label_upscale">Upscaling</string>
+    <string name="label_sharpen">Sharpen</string>
+    <string name="label_language">Language</string>
     <string name="label_vulkan">Vulkan Driver</string>
     <string name="label_hud">HUD</string>
     <string name="label_touch">Touch Controls</string>
+    <string name="label_camera_stick">Camera Stick (Gameplay)</string>
     <string name="label_gamepad">Gamepad</string>
     <string name="label_popup">Gamepad Popup</string>
     <string name="label_clear_cache">Clear AOT Cache</string>

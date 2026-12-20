@@ -1,10 +1,13 @@
 package com.rottr.android;
 
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.Process;
 import android.os.Build;
@@ -19,6 +22,8 @@ import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.PixelCopy;
+import android.view.SurfaceHolder;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
@@ -27,6 +32,7 @@ import android.widget.RelativeLayout;
 import android.widget.TextView;
 
 import org.libsdl.app.SDLActivity;
+import org.libsdl.app.SDLSurface;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -76,7 +82,7 @@ public class RottrActivity extends SDLActivity {
     private final Runnable touchStartupConfirm = () -> refreshTouchVisibility("startup-confirm");
 
     private void touchLog(String s) {
-        Log.i("ROTTRRecomp", s);
+        if (Launcher.LOG) Log.i("ROTTRRecomp", s);
         try { nativeTouchLog(s); } catch (Throwable ignored) { }
     }
 
@@ -106,6 +112,9 @@ public class RottrActivity extends SDLActivity {
         padPopupView.setText(text);
         padPopupView.setVisibility(View.VISIBLE);
         padPopupView.bringToFront();
+        movieResumed = false;
+        if (movieHandler != null) movieHandler.removeCallbacks(moviePoll);
+        if (movieThread != null) movieThread.quitSafely();
         padHandler.removeCallbacks(hidePadPopup);
         padHandler.postDelayed(hidePadPopup, 4000);
     }
@@ -137,8 +146,70 @@ public class RottrActivity extends SDLActivity {
         }
     };
 
+    /* dual-dxvk-v1: two complete game libraries ship in the APK.
+     *   libmain.so   = DXVK 3.2.1, only for an imported custom driver
+     *   libmain19.so = DXVK native 1.9, for System / Auto / bundled Turnip
+     *                  (3.2.1 shows a black scene on the Qualcomm driver)
+     * Decided once, before the libraries load; the :game process is killed
+     * in onDestroy, so a changed driver takes effect on the next start. */
+    private Boolean modernDxvk;
+
+    private boolean useModernDxvk() {
+        if (modernDxvk == null) {
+            android.content.Intent in = getIntent();
+            String vkMode = in != null ? in.getStringExtra("vk_driver") : null;
+            modernDxvk = vkMode != null ? "custom".equals(vkMode)
+                    : VulkanDriverManager.findSelected(this,
+                            getSharedPreferences(Launcher.PREFS, MODE_PRIVATE)) != null;
+            if (Launcher.LOG) Log.i("ROTTRRecomp", "[driver] dual-dxvk-v1 backend="
+                    + (modernDxvk ? "dxvk-3.2.1" : "dxvk-native-1.9"));
+        }
+        return modernDxvk;
+    }
+
     @Override protected String[] getLibraries() {
-        return new String[] { "SDL3", "main" };
+        /* loggers-off-v2: the graphics backend logger is a static
+         * instance constructed when the .so loads, so the native
+         * setenv in SDL_main was too late -- the 2026-12-15 device log
+         * had 12,827 "Presenter: Report queue overflow" warnings in
+         * the exported stderr tail alone. SDL calls getLibraries()
+         * before loading anything, so set the level here, both
+         * backends. W64_LOG=1 debugging keeps info. */
+        try {
+            android.system.Os.setenv("DXVK_LOG_LEVEL", "info", true); /* adreno660-v1: hook keeps sparse proof only, cerr removed */
+        } catch (Throwable ignored) { }
+        return new String[] { "SDL3", useModernDxvk() ? "main" : "main19" };
+    }
+
+
+    /* adreno660-v1: extractNativeLibs=false keeps libvulkan_turnip.so
+     * inside the APK, so native access() on the dladdr "base.apk!/lib/..."
+     * path always failed and Auto/Bundled Turnip silently fell back to
+     * System on every phone (device logs: "no bundled Turnip" while the
+     * APK ships it). Adreno 6xx Auto is designed to use bundled Turnip.
+     * Extract once to private storage and hand native the real dir. */
+    private void extractBundledTurnip() {
+        try {
+            File dir = new File(getFilesDir(), "bundled_vk");
+            dir.mkdirs();
+            File out = new File(dir, "libvulkan_turnip.so");
+            try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(getApplicationInfo().sourceDir)) {
+                java.util.zip.ZipEntry e = z.getEntry("lib/arm64-v8a/libvulkan_turnip.so");
+                if (e == null) return;
+                if (!out.exists() || out.length() != e.getSize()) {
+                    File tmp = new File(dir, "libvulkan_turnip.so.tmp");
+                    try (InputStream is = z.getInputStream(e);
+                         FileOutputStream fos = new FileOutputStream(tmp)) {
+                        byte[] buf = new byte[262144]; int n;
+                        while ((n = is.read(buf)) > 0) fos.write(buf, 0, n);
+                    }
+                    if (out.exists()) out.delete();
+                    if (!tmp.renameTo(out)) return;
+                }
+            }
+            out.setReadable(true, false); out.setExecutable(true, false);
+            nativeSetenv("ROTTR_BUNDLED_VK_DIR", dir.getAbsolutePath());
+        } catch (Throwable ignored) { }
     }
 
     static boolean hasBundledAot(android.content.Context ctx) {
@@ -196,15 +267,30 @@ public class RottrActivity extends SDLActivity {
         };
     }
 
+    /** Steam spelling -> ISO 639-1 for the runtime locale shim. */
+    private static String isoLang(String steam) {
+        switch (steam) {
+            case "french": return "fr";
+            case "italian": return "it";
+            case "german": return "de";
+            case "spanish": return "es";
+            case "dutch": return "nl";
+            case "polish": return "pl";
+            case "brazilian": return "pt";
+            case "russian": return "ru";
+            case "japanese": return "ja";
+            case "schinese": case "tchinese": return "zh";
+            case "koreana": return "ko";
+            case "arabic": return "ar";
+            default: return "en";
+        }
+    }
+
     static native void nativeSetPad(int buttons, int lt, int rt, int lx, int ly, int rx, int ry);
     static native void nativeTap(float x, float y);
-    static native void nativeLook(float dx, float dy);
     static native void nativeKey(int vk, boolean down);
-    static native int nativeInputContext();
-    static native void nativeMouseButton(int btn, boolean down);
     static native long[] nativeBootStats();
     static native long[] nativeHudStats();
-    static native String nativeHudBadge();
     static native int nativeRumbleAmplitude();
     static native void nativeRumbleInit(int present, int amplitude, int sdk);
     static native void nativeTouchLog(String line);
@@ -266,7 +352,7 @@ public class RottrActivity extends SDLActivity {
             vibrator = null;
             Log.w("ROTTRRecomp", "[rumble] rumble-v3 vibrator lookup failed: " + t);
         }
-        Log.i("ROTTRRecomp", "[rumble] rumble-v3 vibrator=" + (vibrator != null ? 1 : 0)
+        if (Launcher.LOG) Log.i("ROTTRRecomp", "[rumble] rumble-v3 vibrator=" + (vibrator != null ? 1 : 0)
                 + " amplitude-control=" + (rumbleAmplitude ? 1 : 0)
                 + " heavy-only threshold=128");
         try {
@@ -309,7 +395,7 @@ public class RottrActivity extends SDLActivity {
         if (amp > 0 && !rumbleAmplitude) amp = 255;
         if (nativeAmp > 0 && !rumbleFirstLogged) {
             rumbleFirstLogged = true;
-            Log.i("ROTTRRecomp", "[rumble] rumble-v3 first nonzero native-amplitude="
+            if (Launcher.LOG) Log.i("ROTTRRecomp", "[rumble] rumble-v3 first nonzero native-amplitude="
                     + nativeAmp + " phone-amplitude=" + amp
                     + " amplitude-control=" + (rumbleAmplitude ? 1 : 0)
                     + " (raw motors in runtime.log first nonzero line)");
@@ -337,6 +423,132 @@ public class RottrActivity extends SDLActivity {
         }
     }
 
+
+    /* ---- skip-v2: movie-only SKIP ----------------------------------
+     * CI44 shipped SKIP always visible in NAV and the user rejected
+     * it on device. Now the clean game SurfaceView (PixelCopy of the
+     * SurfaceView copies only its own buffer; PadView/HUD are sibling
+     * views and never pollute it) is sampled about every 200 ms on a
+     * background thread, one copy in flight, capped at 960 px wide,
+     * and MovieBarDetector looks for the movie's symmetric pure-black
+     * pillarbox bars. Same Java code on both graphics backends, no
+     * native present-path changes, stretch stays off. Any copy error
+     * skips that sample and never shows SKIP. Transitions (and frame
+     * class changes) go to runtime.log so a returned log proves what
+     * the detector saw; no per-sample logger spam. */
+    private static final long MOVIE_POLL_MS = 200;
+    private HandlerThread movieThread;
+    private Handler movieHandler;
+    private volatile boolean movieResumed;
+    private volatile int movieGeneration;
+    private boolean movieCopyInFlight, movieErrorLogged, movieFirstLogged;
+    private long movieLastPresents = -1;
+    private Bitmap movieBitmap;
+    private int[] moviePixels;
+    private final MovieBarDetector.Latch movieLatch = new MovieBarDetector.Latch();
+    private MovieBarDetector.Frame movieLastFrame;
+    private final Runnable moviePoll = new Runnable() {
+        @Override public void run() {
+            movieTick();
+            if (movieResumed && movieHandler != null)
+                movieHandler.postDelayed(this, MOVIE_POLL_MS);
+        }
+    };
+
+    private void initMovieDetector() {
+        movieThread = new HandlerThread("rottr-movie-detector");
+        movieThread.start();
+        movieHandler = new Handler(movieThread.getLooper());
+        // Second callback beside SDL's own: a destroyed surface
+        // invalidates any copy still in flight and hides SKIP.
+        mSurface.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override public void surfaceCreated(SurfaceHolder h) { }
+            @Override public void surfaceChanged(SurfaceHolder h, int f, int w, int ht) { }
+            @Override public void surfaceDestroyed(SurfaceHolder h) {
+                movieGeneration++;
+                clearMovieState("surface-destroyed");
+            }
+        });
+    }
+
+    private void clearMovieState(String why) {
+        if (movieHandler != null) movieHandler.post(() -> {
+            movieLatch.reset();
+            movieLastFrame = null;
+            movieLastPresents = -1;
+        });
+        padHandler.post(() -> { if (padView != null) padView.setMovieDetected(false); });
+        touchLog("[skip] skip-v2 movie-only=1 hidden (" + why + ")");
+    }
+
+    private void movieTick() {
+        if (!movieResumed || !rumbleFocused || movieCopyInFlight) return;
+        if (mSurface == null || !mSurface.mIsSurfaceReady) return;
+        SurfaceHolder holder = mSurface.getHolder();
+        if (holder == null || holder.getSurface() == null || !holder.getSurface().isValid()) return;
+        // No new presented frame = boot/AOT precompile/static: skip.
+        long presents;
+        try {
+            long[] st = nativeBootStats();
+            if (st == null || st.length < 3) return;
+            presents = st[2];
+        } catch (Throwable t) { return; }
+        if (presents <= 0 || presents == movieLastPresents) return;
+        Rect frame = holder.getSurfaceFrame();
+        int sw = frame != null ? frame.width() : 0, sh = frame != null ? frame.height() : 0;
+        if (sw < 320 || sh < 160 || sw <= sh) return;
+        int w = Math.min(960, sw);
+        int h = Math.max(64, Math.round((float) sh * w / sw));
+        if (movieBitmap == null || movieBitmap.getWidth() != w || movieBitmap.getHeight() != h) {
+            movieBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            moviePixels = new int[w * h];
+        }
+        final int gen = movieGeneration;
+        final Bitmap bmp = movieBitmap;
+        final int bw = w, bh = h, fsw = sw, fsh = sh;
+        movieLastPresents = presents;
+        movieCopyInFlight = true;
+        try {
+            PixelCopy.request(mSurface, bmp, result -> {
+                movieCopyInFlight = false;
+                if (gen != movieGeneration || !movieResumed) return;
+                if (result != PixelCopy.SUCCESS) {
+                    if (!movieErrorLogged) {
+                        movieErrorLogged = true;
+                        touchLog("[skip] skip-v2 PixelCopy failed result=" + result
+                                + " (sample skipped, SKIP stays hidden)");
+                    }
+                    return;
+                }
+                try {
+                    bmp.getPixels(moviePixels, 0, bw, 0, 0, bw, bh);
+                } catch (Throwable t) { return; }
+                MovieBarDetector.Result d = MovieBarDetector.classify(
+                        MovieBarDetector.gridFromArgb(moviePixels, bw, bh));
+                if (!movieFirstLogged) {
+                    movieFirstLogged = true;
+                    touchLog("[skip] skip-v2 movie-only=1 first sample surface="
+                            + fsw + "x" + fsh + " copy=" + bw + "x" + bh + " " + d);
+                }
+                if (d.frame != movieLastFrame) {
+                    movieLastFrame = d.frame;
+                    touchLog("[skip] skip-v2 frame " + d);
+                }
+                if (movieLatch.feed(d.frame)) {
+                    final boolean on = movieLatch.isOn();
+                    touchLog("[skip] skip-v2 SKIP " + (on ? "shown" : "hidden") + " " + d);
+                    padHandler.post(() -> { if (padView != null) padView.setMovieDetected(on); });
+                }
+            }, movieHandler);
+        } catch (Throwable t) {
+            movieCopyInFlight = false;
+            if (!movieErrorLogged) {
+                movieErrorLogged = true;
+                touchLog("[skip] skip-v2 PixelCopy request failed: " + t);
+            }
+        }
+    }
+
     /* driver-cache-v1: cache namespace for an explicitly selected
      * non-System driver, or null for the legacy Auto/System location.
      * A custom import lives in filesDir/drivers/drv_<import time>/, so
@@ -358,13 +570,14 @@ public class RottrActivity extends SDLActivity {
         super.onCreate(b);
         if (mSurface == null) return;
         initRumble();   // rumble-v3; polling starts in onResume
+        initMovieDetector(); // skip-v2; polling starts in onResume
         android.content.Intent in = getIntent();
         SharedPreferences prefs = getSharedPreferences(Launcher.PREFS, MODE_PRIVATE);
         padPopup = (in != null && in.hasExtra("pad_popup")) ? in.getBooleanExtra("pad_popup", true)
                 : prefs.getBoolean(Launcher.PREF_PAD_POPUP, true);
         if (mLayout != null) {
             padView = new PadView(this, 1f); // visible unless a real external pad is proven below
-            Log.i("ROTTRRecomp", "[touch] native-touch-v2 touch-gamepad-hide-v1 ice-hud=1 ice-popup=1");
+            if (Launcher.LOG) Log.i("ROTTRRecomp", "[touch] native-touch-v2 touch-gamepad-hide-v1 ice-hud=1 ice-popup=1");
             mLayout.addView(padView,
                     new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -496,16 +709,60 @@ public class RottrActivity extends SDLActivity {
         int fpsCap = (in != null && in.hasExtra("fps_cap")) ? in.getIntExtra("fps_cap", 60) : prefs.getInt(Launcher.PREF_FPS, 60);
         nativeSetenv("W64_GFX_PRESET", preset);
         nativeSetenv("W64_FPS_CAP", String.valueOf(fpsCap));
+        /* winfg-v1: always set, on or off, so a stale env can never
+         * enable FG; native reads it lazily at the first Vulkan call. */
+        boolean winfg = (in != null && in.hasExtra("winfg_x2"))
+                ? in.getBooleanExtra("winfg_x2", false)
+                : prefs.getBoolean(Launcher.PREF_WINFG, false);
+        nativeSetenv("ROTTR_WINFG", winfg ? "2" : "0");
+        /* gfx-clarity-v1: authoritative AA + blur toggles, always set
+         * (rottr_compat.c applies them to the real registry after the
+         * preset, only when they or the preset changed). */
+        String aa = (in != null && in.hasExtra("aa_mode")) ? in.getStringExtra("aa_mode")
+                : Launcher.aaMode(prefs);
+        if (!"off".equals(aa) && !"fxaa".equals(aa)) aa = "smaa";
+        boolean motionBlur = (in != null && in.hasExtra("motion_blur"))
+                ? in.getBooleanExtra("motion_blur", false)
+                : prefs.getBoolean(Launcher.PREF_MOTION_BLUR, false);
+        boolean dof = (in != null && in.hasExtra("depth_of_field"))
+                ? in.getBooleanExtra("depth_of_field", false)
+                : prefs.getBoolean(Launcher.PREF_DOF, false);
+        nativeSetenv("W64_AA_MODE", aa);
+        nativeSetenv("W64_MOTION_BLUR", motionBlur ? "1" : "0");
+        nativeSetenv("W64_DOF", dof ? "1" : "0");
+        /* upscale-v1 + re2-wiring-v1: always explicit, on or off, so a
+         * stale env can never enable an upscaler or a language. */
+        String upscale = (in != null && in.hasExtra("upscale_mode")) ? in.getStringExtra("upscale_mode")
+                : Launcher.upscaleMode(prefs);
+        if (!"sgsr1".equals(upscale) && !"fsr1".equals(upscale)) upscale = "off";
+        String sharpen = (in != null && in.hasExtra("upscale_sharpen")) ? in.getStringExtra("upscale_sharpen")
+                : Launcher.sharpenMode(prefs);
+        if (!"low".equals(sharpen) && !"high".equals(sharpen)) sharpen = "default";
+        nativeSetenv("ROTTR_UPSCALE", upscale);
+        nativeSetenv("ROTTR_UPSCALE_SHARP", sharpen);
+        String gameLang = (in != null && in.hasExtra("game_lang")) ? in.getStringExtra("game_lang")
+                : Launcher.gameLang(prefs);
+        boolean langOk = false;
+        for (String l : Launcher.GAME_LANGS) langOk |= l.equals(gameLang);
+        if (!langOk) gameLang = "english";
+        nativeSetenv("ROTTR_STEAM_LANG", gameLang);
+        nativeSetenv("W64_LANG", isoLang(gameLang));
+        if (Launcher.LOG) android.util.Log.i("ROTTR", "winfg-v1 Win-FG x2=" + (winfg ? "on" : "off")
+                + " cap=" + fpsCap);
         /* core-only-v1: no perf/gfx/ZeroFG env; DXVK and game defaults. */
         android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
         /* Most 120 Hz OLED panels reject 30 Hz and fall back to 120 Hz; request 60 Hz (exact 2x divider) for 30 FPS. */
-        lp.preferredRefreshRate = (fpsCap <= 30) ? 60f : (float) fpsCap;
+        /* FG on: the panel must show both frames, so request twice the
+         * real cap (30 -> 60 Hz, 60 -> 120 Hz), never over 120. */
+        lp.preferredRefreshRate = winfg ? (float) Math.min(120, fpsCap * 2)
+                : (fpsCap <= 30) ? 60f : (float) fpsCap;
         getWindow().setAttributes(lp);
 
         /* Vulkan driver selection (Auto / Bundled Turnip / System / Custom .zip/.so) */
         File vkTmp = new File(getCacheDir(), "adrenotools");
         vkTmp.mkdirs();
         nativeSetenv("ROTTR_VK_TEMP_DIR", vkTmp.getAbsolutePath());
+        extractBundledTurnip(); /* adreno660-v1 */
         String vkMode = (in != null && in.hasExtra("vk_driver")) ? in.getStringExtra("vk_driver") : null;
         String selectedMode;
         String customDir = null;
@@ -555,6 +812,13 @@ public class RottrActivity extends SDLActivity {
          * custom driver that fails its native probe and falls back to
          * System writes into its own namespace, never into the legacy
          * System cache. */
+        /* dxvk-modern-v1: DXVK 3.2.1 gets its own versioned namespace
+         * under every driver key, System included. The 1.9 state /
+         * vk_pipeline caches are never read, reused or poisoned, and
+         * going back to a 1.9 build finds its caches untouched.
+         * 3.2.1's cache env is DXVK_SHADER_CACHE_PATH (there is no
+         * DXVK_STATE_CACHE_PATH any more). Mesa's own cache is
+         * driver-versioned by Mesa itself and keeps its path. */
         String cacheKey = driverCacheKey(selectedMode, customDir);
         File mesaCache = cacheKey == null ? new File(getCacheDir(), "mesa_cache")
                 : new File(new File(getCacheDir(), "mesa_cache"), cacheKey);
@@ -562,29 +826,61 @@ public class RottrActivity extends SDLActivity {
         nativeSetenv("ROTTR_MESA_CACHE_DIR", mesaCache.getAbsolutePath());
         String userExtra = in != null ? in.getStringExtra("user_dir") : null;
         File user = userExtra != null ? new File(userExtra) : Launcher.userDir(this);
-        File dxvkCache = cacheKey == null ? user
-                : new File(new File(user, "dxvk_cache"), cacheKey);
+        /* dual-dxvk-v1: each backend keeps its own cache location and env
+         * name; 1.9 uses the same paths as the main branch. */
+        File dxvkCache;
+        if (useModernDxvk()) {
+            dxvkCache = new File(new File(new File(user, "dxvk_cache"),
+                    cacheKey != null ? cacheKey : "auto-system"), "dxvk321");
+        } else {
+            dxvkCache = cacheKey == null ? user
+                    : new File(new File(user, "dxvk_cache"), cacheKey);
+        }
         dxvkCache.mkdirs();
-        nativeSetenv("DXVK_STATE_CACHE_PATH", dxvkCache.getAbsolutePath());
-        Log.i("ROTTRRecomp", "[driver] driver-cache-v1 mode=" + selectedMode
-                + " key=" + (cacheKey != null ? cacheKey : "legacy-auto-system")
+        nativeSetenv(useModernDxvk() ? "DXVK_SHADER_CACHE_PATH" : "DXVK_STATE_CACHE_PATH",
+                dxvkCache.getAbsolutePath());
+        if (Launcher.LOG) Log.i("ROTTRRecomp", "[driver] driver-cache-v1 dxvk-modern-v1 cache=dxvk321 mode=" + selectedMode
+                + " modern=" + useModernDxvk()
+                + " key=" + (cacheKey != null ? cacheKey : "auto-system")
                 + " dxvk=" + dxvkCache.getAbsolutePath()
                 + " mesa=" + mesaCache.getAbsolutePath());
 
-        /* Internal render resolution scaling (preserving exact device aspect ratio) */
+        /* gfx-clarity-v1: internal render resolution from RenderRes,
+         * the same single source the launcher label prints. A size
+         * equal to the panel keeps the exact old native path (no fixed
+         * surface, no W64_RENDER_SIZE, SDL reports the real window). */
         String resMode = (in != null && in.hasExtra("res_mode")) ? in.getStringExtra("res_mode") : prefs.getString(Launcher.PREF_RES, "720");
-        if (!"native".equals(resMode)) {
-            int maxW = "540".equals(resMode) ? 960 : "900".equals(resMode) ? 1600 : "1080".equals(resMode) ? 1920 : 1280;
-            DisplayMetrics dm = new DisplayMetrics();
-            getWindowManager().getDefaultDisplay().getRealMetrics(dm);
-            int w = Math.max(dm.widthPixels, dm.heightPixels), h = Math.min(dm.widthPixels, dm.heightPixels);
-            if (w > maxW) {
-                int sw = maxW, sh = Math.round((float) h * maxW / w / 16f) * 16;
+        int[] panel = Launcher.panelSize(this);
+        int[] rs = RenderRes.renderSize(resMode, panel[0], panel[1]);
+        boolean upscaling = !"off".equals(upscale);
+        if (upscaling) {
+            /* upscale-v1: only the surface is panel-sized. The game,
+             * DXGI, registry, modes and window size stay internal
+             * (W64_RENDER_SIZE); DXVK blits 1:1 top-left and the
+             * presenter hook upscales that rect over the panel. */
+            mSurface.setLayoutParams(new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            mSurface.getHolder().setFixedSize(panel[0], panel[1]);
+            nativeSetenv("ROTTR_SURFACE_SIZE", panel[0] + "x" + panel[1]);
+            if (rs[0] != panel[0] || rs[1] != panel[1])
+                nativeSetenv("W64_RENDER_SIZE", rs[0] + "x" + rs[1]);
+        } else {
+            nativeSetenv("ROTTR_SURFACE_SIZE", "");
+            if (rs[0] != panel[0] || rs[1] != panel[1]) {
                 mSurface.setLayoutParams(new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-                mSurface.getHolder().setFixedSize(sw, sh);
-                nativeSetenv("W64_RENDER_SIZE", sw + "x" + sh);
+                mSurface.getHolder().setFixedSize(rs[0], rs[1]);
+                nativeSetenv("W64_RENDER_SIZE", rs[0] + "x" + rs[1]);
             }
         }
+        // Mouse/pen positions map to render pixels, not the panel surface.
+        SDLSurface.setRenderSize(rs[0], rs[1]);
+        if (Launcher.LOG) android.util.Log.i("ROTTR", "gfx-clarity-v1 res=" + RenderRes.normalizeResMode(resMode)
+                + " render=" + rs[0] + "x" + rs[1]
+                + " panel=" + panel[0] + "x" + panel[1]
+                + " aa=" + aa + " motionblur=" + (motionBlur ? 1 : 0)
+                + " dof=" + (dof ? 1 : 0)
+                + " upscale-v1=" + upscale + " sharpen=" + sharpen
+                + " surface=" + (upscaling ? panel[0] + "x" + panel[1] : "render")
+                + " re2-wiring-v1 lang=" + gameLang);
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
@@ -612,6 +908,11 @@ public class RottrActivity extends SDLActivity {
         rumbleResumed = true;
         rumbleHandler.removeCallbacks(rumblePoll);
         rumbleHandler.post(rumblePoll);
+        movieResumed = true;
+        if (movieHandler != null) {
+            movieHandler.removeCallbacks(moviePoll);
+            movieHandler.post(moviePoll);
+        }
         refreshTouchVisibility("resume");
     }
 
@@ -623,6 +924,9 @@ public class RottrActivity extends SDLActivity {
         rumbleResumed = false;
         rumbleHandler.removeCallbacks(rumblePoll);
         stopRumble();
+        movieResumed = false;
+        if (movieHandler != null) movieHandler.removeCallbacks(moviePoll);
+        clearMovieState("pause");
         super.onPause();
     }
 
@@ -639,6 +943,9 @@ public class RottrActivity extends SDLActivity {
         rumbleResumed = false;             // rumble-v3
         rumbleHandler.removeCallbacks(rumblePoll);
         stopRumble();
+        movieResumed = false;
+        if (movieHandler != null) movieHandler.removeCallbacks(moviePoll);
+        if (movieThread != null) movieThread.quitSafely();
         padHandler.removeCallbacks(hidePadPopup);
         padHandler.removeCallbacks(touchStartupConfirm);
         if (inputManager != null) inputManager.unregisterInputDeviceListener(gamepadListener);

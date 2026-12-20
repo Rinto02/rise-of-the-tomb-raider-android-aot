@@ -20,6 +20,17 @@ jobs:
           fetch-depth: 0
       - name: Audit clean tree (zero game files)
         run: python3 tools/audit_clean_tree.py
+      - name: Movie bar detector tests (skip-v2)
+        run: |
+          rm -rf /tmp/mbt
+          javac -d /tmp/mbt android/app/src/main/java/com/rottr/android/MovieBarDetector.java tests/TestMovieBarDetector.java
+          java -cp /tmp/mbt com.rottr.android.TestMovieBarDetector
+      - name: Clarity resolution + upscale SPIR-V tests (gfx-clarity-v1, upscale-v1)
+        run: |
+          rm -rf /tmp/rrt
+          javac -d /tmp/rrt android/app/src/main/java/com/rottr/android/RenderRes.java tests/TestRenderRes.java
+          java -cp /tmp/rrt com.rottr.android.TestRenderRes
+          python3 tests/check_upscale_spirv.py
       # ---- Builder image from GHCR (built once, reused) ----
       - name: Log in to GHCR
         uses: docker/login-action@v3
@@ -87,9 +98,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .ci-cache/ccache
-          key: native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'gfx/dxvk/CMakeLists.txt') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'tools/build_dxvk_android.sh', 'gfx/dxvk_modern/wsi_android.cpp', 'gfx/dxvk_modern/hp_platform.cpp', 'gfx/dxvk/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'gfx/dxvk/CMakeLists.txt') }}-
+            native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'tools/build_dxvk_android.sh', 'gfx/dxvk_modern/wsi_android.cpp', 'gfx/dxvk_modern/hp_platform.cpp', 'gfx/dxvk/**') }}-
             native-
       - name: Restore Gradle cache
         uses: actions/cache/restore@v4
@@ -159,11 +170,18 @@ jobs:
           strings android/app/src/main/jniLibs/arm64-v8a/libmain.so > /tmp/libmain.strings
           unzip -p "$APK" 'classes*.dex' | strings > /tmp/dex.strings
           grep -m2 "aot.*precompile\|AOT-only" /tmp/libmain.strings
+          # AOT escape removed: unconditional precompile+lock, cache-only
+          # lookup, no env toggle in the shipped binary at all.
+          grep -m1 -F 'aot-only=1 no-env-toggle no-compile-on-miss' /tmp/libmain.strings
+          grep -m1 -F 'FATAL AOT miss: unharvested guest target' /tmp/libmain.strings
+          ! grep -q -F "ROTTR_AOT_ONLY" /tmp/libmain.strings
           grep -m1 -F "logical-function+leaf+jump-table+EH+data-ptr harvest closure" /tmp/libmain.strings
           grep -m1 -F "auto-Enter OFF (no profile/game pulses" /tmp/libmain.strings
           ! grep -q -F "profile dialog YES" /tmp/libmain.strings
           grep -m1 -F 'ice-launcher-v2 pad-nav=1 aot-cache-clear=1' /tmp/dex.strings
           grep -m1 -F 'native-touch-v2 always-on=1 ice-hud=1 ice-popup=1 ice-tap=1 states=nav,game,weapon,aim' /tmp/dex.strings
+          grep -m1 -F 'skip-v2 movie-only=1 corner-hold-back=1 stretch=off-deliberate' /tmp/dex.strings
+          ! grep -q -F 'skip-v1 nav-hold-back' /tmp/dex.strings
           grep -m1 -F 'native-touch-v2 always-on=1 touch pad active' /tmp/libmain.strings
           grep -q -F 'assets/audio/ice_tap.wav' /tmp/apk-list.txt
           ! grep -q -F 'hideForGamepad' /tmp/dex.strings
@@ -184,9 +202,101 @@ jobs:
           grep -m1 -F '[cpu] cpu-perf-v3 fast-hle=time+critsec+srw-try/release+memcpy' /tmp/libmain.strings
           grep -m1 -F 'cpu-perf-v2 caps=c' /tmp/libmain.strings
           grep -m1 -F '[hle-top] cpu-perf-v3' /tmp/libmain.strings
-          grep -m1 -F 'gfx-perf-v2 tbdr-opt' /tmp/libmain.strings
-          grep -m1 -F 'cutscene-stretch-v2 armed' /tmp/libmain.strings
-          grep -m1 -F 'driver-cache-v1 mode=' /tmp/dex.strings
+          # dxvk-modern-v1: real DXVK 3.2.1 shared libraries, honest
+          # missing-feature markers, and NO relabelled 1.9 strings.
+          grep -m1 -F 'dxvk-modern-v1 DXVK 3.2.1' /tmp/libmain.strings
+          # dxvk-modern-v2: COM bridge registers libmain + both DXVK
+          # shared libraries (CI #36 died on IDXGIFactory::EnumAdapters
+          # because only libmain was recognised).
+          grep -m1 -F 'dxvk-modern-v2 com-libs=%d/2 ranges=%d' /tmp/libmain.strings
+          grep -m1 -F 'dxvk-modern-v2 com range %s code' /tmp/libmain.strings
+          grep -m1 -F 'dxvk-modern-v2 FAILED com range registration' /tmp/libmain.strings
+          grep -m1 -F 'dxvk-modern-v2 DXVK 3.2.1 libs-wired=%d/2' /tmp/libmain.strings
+          grep -m1 -F '[gfx-proof] create-device adapter=%p' /tmp/libmain.strings
+          cc -std=c11 -Wall -Wextra -Werror tests/test_native_ranges.c -o /tmp/test_native_ranges && /tmp/test_native_ranges
+          grep -m1 -F 'cutscene=missing' /tmp/libmain.strings
+          grep -m1 -F 'gpu-profiler=dropped' /tmp/libmain.strings
+          grep -m1 -F 'cache=dxvk321' /tmp/dex.strings
+          ! grep -q -F 'gfx-perf-v2 live tbdr=' /tmp/libmain.strings
+          ! grep -q -F 'cutscene-stretch-v2' /tmp/libmain.strings
+          for l in libdxvk_dxgi.so libdxvk_d3d11.so libdxvk_d3d10core.so; do
+            grep -q -F "lib/arm64-v8a/$l" /tmp/apk-list.txt || { echo "::error::missing from APK: $l"; exit 1; }
+          done
+          unzip -p "$APK" lib/arm64-v8a/libdxvk_d3d11.so > /tmp/dxvk_d3d11.so
+          unzip -p "$APK" lib/arm64-v8a/libdxvk_dxgi.so > /tmp/dxvk_dxgi.so
+          strings /tmp/dxvk_d3d11.so > /tmp/dxvk_d3d11.strings
+          strings /tmp/dxvk_dxgi.so > /tmp/dxvk_dxgi.strings
+          grep -m1 -F 'dxvk-modern-v1 DXVK 3.2.1 (83247ae)' /tmp/dxvk_d3d11.strings
+          grep -m1 -F 'dxvk-modern-v1 DXVK 3.2.1 (83247ae)' /tmp/dxvk_dxgi.strings
+          grep -m1 -F 'Found device:' /tmp/dxvk_d3d11.strings
+          grep -m1 -F 'dxvk-modern-v3 shared Vulkan device reused call=' /tmp/dxvk_d3d11.strings
+          grep -m1 -F 'dxvk-modern-v3 shared Vulkan device created call=' /tmp/dxvk_dxgi.strings
+          grep -m1 -F 'dxvk-modern-v4 float-controls=sz-off-qualcomm driverID=' /tmp/dxvk_d3d11.strings
+          grep -m1 -F 'dxvk-modern-v5 present-alpha=forced-1 swapchain-format=' /tmp/dxvk_d3d11.strings
+          # dual-dxvk-v1: the 1.9 backend ships beside 3.2.1 and must not
+          # depend on the 3.2.1 libraries.
+          grep -q -F 'lib/arm64-v8a/libmain19.so' /tmp/apk-list.txt
+          strings android/app/src/main/jniLibs/arm64-v8a/libmain19.so > /tmp/libmain19.strings
+          grep -m1 -F 'dual-dxvk-v1 backend=dxvk-native-1.9' /tmp/libmain19.strings
+          grep -m1 -F 'loggers-off-v2' /tmp/libmain.strings
+          grep -m1 -F 'loggers-off-v2' /tmp/libmain19.strings
+          grep -m1 -F 'DXVK_LOG_LEVEL' /tmp/dex.strings
+          grep -m1 -F 'adreno660-v1=bundled-turnip-extract+sparse-proof' /tmp/libmain.strings
+          grep -m1 -F 'adreno660-v1=bundled-turnip-extract+sparse-proof' /tmp/libmain19.strings
+          grep -m1 -F 'stall-watch-v1 armed sparse=%d' /tmp/libmain.strings
+          grep -m1 -F 'stall-watch-v1 armed sparse=%d' /tmp/libmain19.strings
+          grep -m1 -F '[freeze] %s: presents=%lu unchanged' /tmp/libmain19.strings
+          # inflight-v1 (issue #1): fast COM + contended critical sections
+          # are named in the freeze dump in BOTH game libraries.
+          for s in /tmp/libmain.strings /tmp/libmain19.strings; do
+            grep -m1 -F 'inflight-v1=com-fn+seq+cs-contended' "$s"
+            grep -m1 -F 'COM %s[%d] kind=%d fn=%#llx vt=%#llx' "$s"
+            grep -m1 -F 'CS-wait cs=%#llx owner=%#llx state=%u rec=%u' "$s"
+            grep -m1 -F '[freeze] tid %#llx rip %#llx in %s seq=%llu%s |%s' "$s"
+          done
+          # a6xx-conservative-v1 is libmain19 ONLY (modern backend and
+          # 7xx/8xx settings untouched), so it must be absent from libmain.
+          grep -m1 -F '[gfx-proof] a6xx-conservative-v4 robust=on tbdr=0 rp-opt=0 implicit-flush=0 full-no-iflush=1 eds=0 async=0 gpu=%s' /tmp/libmain19.strings
+          grep -m1 -F 'dxvk-stage-v1 omset=%llu/%llu omsetuav=%llu/%llu cs-submit=%llu hp-flush=%llu' /tmp/libmain19.strings
+          grep -m1 -F 'dxvk-stage-v2 upd=%llu/%llu upd1=%llu/%llu' /tmp/libmain19.strings
+          grep -m1 -F '[freeze] host tid %s %s state=%c wchan=%s' /tmp/libmain19.strings
+          grep -m1 -F 'gfx-perf-v2 live tbdr=' /tmp/libmain19.strings
+          ! grep -q -F 'a6xx-conservative-v4' /tmp/libmain.strings
+          # issues #6/#7/#8: DLC answer, swipe-look, save export in dex+both libs
+          grep -m1 -F 'dlc-installed-v1 %s appid=%u -> %d' /tmp/libmain.strings
+          grep -m1 -F 'dlc-installed-v1 %s appid=%u -> %d' /tmp/libmain19.strings
+          grep -m1 -F 'swipe-look-v2 active' /tmp/dex.strings
+          grep -m1 -F 'storage-v2 copies=' /tmp/dex.strings
+          grep -m1 -F 'hide_camera_stick' /tmp/dex.strings
+          grep -m1 -F '[gfx-proof] device-reset-v1 present=#%lu' /tmp/libmain.strings
+          grep -m1 -F '[gfx-proof] device-reset-v1 present=#%lu' /tmp/libmain19.strings
+          grep -m1 -F 'rottr-saves-' /tmp/dex.strings
+          # winfg-proof-v1 (S24 Ultra System): sparse gate/ACTIVE proof +
+          # R32F luma-nearest fallback in BOTH game libraries.
+          for s in /tmp/libmain.strings /tmp/libmain19.strings; do
+            grep -m1 -F '[winfg-proof] winfg-proof-v1 format gate %s (%d): optimal 0x%x need 0x%x -> %s' "$s"
+            grep -m1 -F 'winfg-proof-v1 R32F linear missing (optimal 0x%x); luma-nearest fallback, colour/flow linear' "$s"
+            grep -m1 -F 'winfg-proof-v1 ACTIVE first generated frame presented %ux%u' "$s"
+            grep -m1 -F 'upscale-proof-v1 creating %s pipeline' "$s"
+            grep -m1 -F 'upscale-proof-v1 GATE FAILED (%s): LINEAR full-panel blit fallback, never top-left' "$s"
+            grep -m1 -F 'srgb-copy-v1 swap=%d work=%d path=raw-copy-in/out' "$s"
+            grep -m1 -F 'upscale-proof-v1 blit fallback unsupported; presenting DXVK frame untouched' "$s"
+            grep -m1 -F 'movie-proof-v1 BinkOpen #%d (%s, flags=%#x) -> NULL' "$s"
+            grep -m1 -F 'movie-proof-v1 Present error #%lu (sync %u flags %#x) -> %#x' "$s"
+          done
+          grep -m1 -F 'ROTTR_BUNDLED_VK_DIR' /tmp/dex.strings
+          grep -m1 -F '[gfx] gfx-real-v1 preset=' /tmp/libmain.strings
+          grep -m1 -F '[gfx] gfx-real-v1 preset=' /tmp/libmain19.strings
+          ! grep -q -F 'wrote rottr_config.ini' /tmp/libmain.strings
+          ! grep -q -F 'wrote rottr_config.ini' /tmp/libmain19.strings
+          grep -m1 -F 'stretch-off-v1-opt-in' /tmp/libmain19.strings
+          ! readelf -d android/app/src/main/jniLibs/arm64-v8a/libmain19.so | grep -q 'libdxvk_'
+          grep -m1 -F 'dual-dxvk-v1 backend=' /tmp/dex.strings
+          readelf -d android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep NEEDED
+          readelf -d android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -q 'libdxvk_d3d11.so'
+          readelf -d android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -q 'libdxvk_dxgi.so'
+          ! readelf -d /tmp/dxvk_d3d11.so | grep -E 'libdxvk_[a-z0-9]*\.so\.'
+          grep -m1 -F 'driver-cache-v1 dxvk-modern-v1 cache=dxvk321 mode=' /tmp/dex.strings
           grep -m1 -F 'touch-gamepad-hide-v1 decision reason=' /tmp/dex.strings
           grep -m1 -F 'uinput-xiaomi-kept=1' /tmp/dex.strings
           grep -m1 -F 'hw-pad-xinput-only-v1 bit=' /tmp/libmain.strings
@@ -195,7 +305,51 @@ jobs:
           grep -m1 -F "host std fd kept" /tmp/libmain.strings
           ! grep -q -F "ZeroFG x" /tmp/libmain.strings
           ! grep -q -F "ROTTR_ZEROFG" /tmp/libmain.strings
+          # winfg-v1: Win-FG x2 in the dex and BOTH game libraries.
+          grep -m1 -F 'winfg-v1 Win-FG x2=' /tmp/dex.strings
+          grep -m1 -F 'winfg-v1=' /tmp/dex.strings
+          grep -m1 -F 'winfg-proof-v1 Win-FG x2 %s (ROTTR_WINFG=%s) model=3 alpha=0.50 single-flight=1' /tmp/libmain.strings
+          grep -m1 -F 'winfg-proof-v1 Win-FG x2 %s (ROTTR_WINFG=%s) model=3 alpha=0.50 single-flight=1' /tmp/libmain19.strings
+          grep -m1 -F 'winfg-proof-v1 ACTIVE first generated frame presented' /tmp/libmain.strings
+          grep -m1 -F 'winfg-proof-v1 ACTIVE first generated frame presented' /tmp/libmain19.strings
+          ! grep -q -F "ZeroFG x" /tmp/libmain19.strings
+          ! grep -q -F "ROTTR_ZEROFG" /tmp/libmain19.strings
           grep -m1 -F "core=core-only-v1 load=load-v1 hang=hang-v2" /tmp/dex.strings
+          # gfx-clarity-v1 + upscale-v1 + re2-wiring-v1: dex, BOTH game
+          # libraries, both DXVK 1:1 patches, shipped license notices,
+          # and no fake temporal labels.
+          grep -m1 -F 'gfx-clarity-v1 res=' /tmp/dex.strings
+          grep -m1 -F 'upscale-v1=' /tmp/dex.strings
+          grep -m1 -F 're2-wiring-v1 lang=' /tmp/dex.strings
+          grep -m1 -F 'ROTTR_SURFACE_SIZE' /tmp/dex.strings
+          ! grep -q -F 'FSR2' /tmp/dex.strings
+          ! grep -q -F 'FSR3' /tmp/dex.strings
+          ! grep -q -F 'SGSR2' /tmp/dex.strings
+          ! grep -q -F 'nativeHudBadge' /tmp/dex.strings
+          for s in /tmp/libmain.strings /tmp/libmain19.strings; do
+            grep -m1 -F 'gfx-clarity-v1 clarity_applied=' "$s"
+            grep -m1 -F 'upscale-proof-v1 mode=%s (ROTTR_UPSCALE=%s) sharpen=%s surface=%s spatial-only=1' "$s"
+            grep -m1 -F 'upscale-proof-v1 ACTIVE mode=' "$s"
+            grep -m1 -F 'upscale-proof-v1 GATE FAILED' "$s"
+            grep -m1 -F 'upscale-proof-v1 summary presents' "$s"
+            grep -m1 -F 're2-wiring-v1 language=' "$s"
+            grep -m1 -F 're2-wiring-v1 external mouse' "$s"
+            grep -m1 -F 're2-wiring-v1 physical-pad rumble' "$s"
+            grep -m1 -F 're2-wiring-v1 CreateDevice GUID_SysMouse' "$s"
+            grep -m1 -F '_get_wide_winmain_command_line' "$s"
+            grep -m1 -F 're2-wiring-v1 nvidia-lib asked=' "$s"
+            grep -m1 -F 're2-wiring-v1 SteamUserStats interface=' "$s"
+            grep -m1 -F "content from player's own copy only" "$s"
+            ! grep -q -F 'HatinTimeGame' "$s"
+            ! grep -q -F 'texture_scale_big' "$s"
+            ! grep -q -F 'ROTTR_AOT_ONLY' "$s"
+          done
+          grep -m1 -F 'upscale-v1 dxvk321 1:1 top-left src=' /tmp/dxvk_d3d11.strings
+          grep -m1 -F 'upscale-v1 dxvk19 1:1 top-left src=' /tmp/libmain19.strings
+          grep -q -F 'assets/licenses/FSR1-MIT.txt' /tmp/apk-list.txt
+          grep -q -F 'assets/licenses/SGSR1-BSD-3-Clause.txt' /tmp/apk-list.txt
+          unzip -p "$APK" assets/licenses/FSR1-MIT.txt | grep -m1 -F 'Advanced Micro Devices'
+          unzip -p "$APK" assets/licenses/SGSR1-BSD-3-Clause.txt | grep -m1 -F 'Qualcomm Innovation Center'
           grep -E "ic_launcher" /tmp/apk-list.txt | head
           # AGP shortens res/ paths in the APK, so the drawable name lives
           # in resources.arsc (UTF-8 or UTF-16 string pool), not the listing.
@@ -244,7 +398,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: .ci-cache/ccache
-          key: native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'gfx/dxvk/CMakeLists.txt') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'tools/build_dxvk_android.sh', 'gfx/dxvk_modern/wsi_android.cpp', 'gfx/dxvk_modern/hp_platform.cpp', 'gfx/dxvk/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Save Gradle cache
         if: always()
         uses: actions/cache/save@v4

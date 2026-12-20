@@ -116,7 +116,9 @@ int w64_vformat(char *out, size_t cap, const char *fmt, w64_va *v);   /* returns
 extern int w64_trace;                /* W64_TRACE: 1 = imports, 2 = + SDL/GL */
 void w64_log(const char *fmt, ...) __attribute__((format(printf, 1, 2))); /* errors-only unless W64_LOG=1 */
 void w64_log_error(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void w64_log_always(const char *fmt, ...) __attribute__((format(printf, 1, 2))); /* single boot line only */
 void w64_log_set_force(int on);
+int  w64_log_enabled(void); /* loggers-off-v1: 0 unless W64_LOG=1 or crash/fatal force */
 void w64_fatal(CPU *c, const char *fmt, ...) __attribute__((format(printf, 2, 3), noreturn));
 void w64_backtrace(CPU *c);
 void w64_note_io(const char *op, const char *path, long long n); /* freeze watchdog: last file IO */
@@ -154,6 +156,44 @@ uint64_t w64_handle_new(int type, void *obj);
 /* native_call.c: calls from guest code into native (DXVK) object methods */
 int w64_native_code(uint64_t va);
 void w64_native_call(CPU *c, uint64_t fn);
+
+/* inflight-v1 (issue #1, Adreno 660 black screen): what a guest thread is
+ * inside RIGHT NOW when the fast paths bypass the registry slot. The
+ * zero-copy COM path (w64_native_call_fast_r) and the fast
+ * EnterCriticalSection never set treg.slot -- deliberately: slot >= 0 is
+ * the cooperative SuspendThread "already stopped" protocol in core.c, so
+ * it must not be reused here -- and the CI55 freeze dump therefore showed
+ * the one thread everything waited on as unnamed ("in -") in identical
+ * dumps. This is a separate per-thread record, embedded in the thread
+ * registry (core.c) so the watchdog can read another thread's copy, and
+ * reached through a TLS pointer on the hot path: a few plain volatile
+ * stores per COM call, no atomics, no clock read. seq is bumped on every
+ * recorded entry, so two freeze dumps tell a thread blocked in one call
+ * (seq unchanged) from one looping through calls (seq moved).
+ *   fn  = native COM method currently executing (0 = none)
+ *   rsp = guest rsp at that call (or at a contended critical section)
+ *   cs  = guest CRITICAL_SECTION a contended futex wait is blocked on
+ *         (recorded ONLY on the futex path, cleared on acquire, so the
+ *         uncontended fast path pays nothing) */
+typedef struct { volatile uint64_t fn, rsp, seq, cs; } w64_inflight_t;
+extern __thread w64_inflight_t *w64_inflight;   /* core.c: set on thread attach, cleared on detach */
+typedef struct { w64_inflight_t *p; uint64_t fn, rsp; } w64_inflight_save_t;
+static inline w64_inflight_save_t w64_inflight_enter(uint64_t fn, uint64_t rsp)
+{
+    w64_inflight_t *p = w64_inflight;
+    w64_inflight_save_t s = { p, 0, 0 };
+    if (p) { s.fn = p->fn; s.rsp = p->rsp; p->rsp = rsp; p->fn = fn; p->seq++; }
+    return s;
+}
+static inline void w64_inflight_leave(w64_inflight_save_t s)
+{
+    if (s.p) { s.p->fn = s.fn; s.p->rsp = s.rsp; }
+}
+/* Watchdog-side describers: lock-free, never allocate, never take a lock a
+ * stalled thread might hold. native_call.c probes the method-kind hash;
+ * k32_sync.c reads the critical section's lock word in place. */
+void w64_native_describe(uint64_t fn, char *out, size_t cap);
+void w64_cs_describe(uint64_t cs, char *out, size_t cap);
 void    *w64_handle_get(uint64_t h, int type);
 int      w64_handle_type(uint64_t h);
 void     w64_handle_close(uint64_t h);

@@ -32,7 +32,7 @@ extern "C" const char* rottrGetDetectedGpu(void) { return g_vk_gpu; }
 
 static void setSummary(const char* fmt, const char* a, const char* b = "", const char* c = "") {
     std::snprintf(g_vk_summary, sizeof(g_vk_summary), fmt, a ? a : "", b ? b : "", c ? c : "");
-    __android_log_print(ANDROID_LOG_INFO, "ROTTRRecomp", "%s", g_vk_summary);
+    /* loggers-off-v1 */
 }
 
 #ifdef ROTTR_ADRENOTOOLS
@@ -167,20 +167,27 @@ extern "C" void rottrLoadCustomVulkanDriver(const char* tempDir) {
             setSummary("Vulkan driver: System (manual, gpu='%s')", detectedGpu.c_str());
             return;
         }
-        std::string bundled = hooks + "libvulkan_turnip.so";
+        /* adreno660-v1: Java-extracted real dir first (APK-internal
+         * dladdr path is not a filesystem path, access() always failed). */
+        std::string bundledDir = hooks;
+        if (const char* bd = std::getenv("ROTTR_BUNDLED_VK_DIR"); bd && *bd) {
+            bundledDir = bd;
+            if (bundledDir.back() != '/') bundledDir += '/';
+        }
+        std::string bundled = bundledDir + "libvulkan_turnip.so";
         if (access(bundled.c_str(), R_OK) != 0) {
             setSummary("Vulkan driver: System (no bundled Turnip, gpu='%s')", detectedGpu.c_str());
             return;
         }
         if (std::strcmp(mode, "turnip") == 0) {
-            drvDir = hooks;
+            drvDir = bundledDir;
             drvLib = "libvulkan_turnip.so";
         } else {
             if (!isTurnipAutoGpu(detectedGpu, vendorId, sysApiVersion)) {
                 setSummary("Vulkan driver: System (auto, gpu='%s')", detectedGpu.c_str());
                 return;
             }
-            drvDir = hooks;
+            drvDir = bundledDir;
             drvLib = "libvulkan_turnip.so";
         }
     }

@@ -3,6 +3,7 @@
  */
 #define _GNU_SOURCE
 #include "w64.h"
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -22,22 +23,15 @@ int w64_trace;
 extern uint64_t es3_eh_image_base;
 
 /* ------------------------------------------------------------------ logging */
-/* Release builds are errors-only once the game is presenting: the verbose
- * runtime logger (341 call sites, several per frame) cost FPS and heat on
- * device. But ROTTR has not reached first Present yet, and errors-only
- * made the 2026-12-13 23:01 stuck boot undiagnosable: precompile done,
- * one crashpad error line, then silence while the guest waited somewhere
- * (CPU 5%, GPU 4%). So: verbose until first Present (boot phase, capped
- * at 10 min), errors-only after; W64_LOG=1 forces verbose always,
- * W64_LOG=0 forces errors-only always. The check runs on the format
- * literal before any formatting/mutex/file work, so suppressed calls are
- * near-free. w64_log_error() always emits. */
+/* loggers-off-v1 (release): ALL runtime loggers off by default, dropped
+ * before formatting/mutex/file work. W64_LOG=1 opts back in for debugging.
+ * Only crash/fatal paths emit (they set g_log_force first), plus the one
+ * launch identity line in android_main.c. Watchdog/profiler/DXVK logs off. */
 static pthread_mutex_t g_log_mu = PTHREAD_MUTEX_INITIALIZER;
 static FILE *g_logf;
-static int g_log_verbose = -1; /* -1 unset, 0 errors-only, 1 verbose, 2 boot-phase */
+static int g_log_verbose = -1; /* -1 unset, 0 off (default), 1 W64_LOG=1 */
 static int g_log_force; /* set by fatal/crash paths so backtraces survive */
 __attribute__((weak)) unsigned long hp_present_count(void);
-static int64_t g_boot_log_start_ns;
 
 /* fix-v1: dispatch() asked hp_present_count() (weak-symbol check + call +
  * atomic load) on EVERY import, forever. Latch it: once a Present happened
@@ -63,44 +57,9 @@ static int log_verbose(void)
 {
     if (g_log_verbose < 0) {
         const char *e = getenv("W64_LOG");
-        g_log_verbose = e && *e ? (strcmp(e, "0") != 0) : 2;
-        struct timespec ts;
-        clock_gettime(CLOCK_MONOTONIC, &ts);
-        g_boot_log_start_ns = (int64_t)ts.tv_sec * 1000000000ll + ts.tv_nsec;
-    }
-    if (g_log_verbose == 2) {
-        if (w64_present_started()) { g_log_verbose = 0; return 0; }
-        struct timespec ts;
-        clock_gettime(CLOCK_MONOTONIC, &ts);
-        int64_t now = (int64_t)ts.tv_sec * 1000000000ll + ts.tv_nsec;
-        if (now - g_boot_log_start_ns > 600ll * 1000000000ll) { g_log_verbose = 0; return 0; }
-        return 1;
+        g_log_verbose = e && *e && strcmp(e, "0") != 0 ? 1 : 0; /* loggers-off-v1: off unless W64_LOG=1 */
     }
     return g_log_verbose;
-}
-
-/* fix-v1: same 13 keywords, same substring semantics, but ONE pass over the
- * format literal instead of 13 strstr() scans on every suppressed w64_log
- * call after first Present (several call sites run per frame). strncmp only
- * runs where a keyword's first letter actually appears. */
-static int log_is_error(const char *fmt)
-{
-    for (const char *p = fmt; *p; p++) {
-        switch (*p) {
-        case 'F': if (!strncmp(p, "FATAL", 5) || !strncmp(p, "Fail", 4)) return 1; break;
-        case 'C': if (!strncmp(p, "CRASH", 5)) return 1; break;
-        case 'E': if (!strncmp(p, "Error", 5) || !strncmp(p, "ERROR", 5)) return 1; break;
-        case 'a': if (!strncmp(p, "abort", 5)) return 1; break;
-        case 'c': if (!strncmp(p, "cannot", 6)) return 1; break;
-        case 'd': if (!strncmp(p, "denied", 6)) return 1; break;
-        case 'e': if (!strncmp(p, "error", 5) || !strncmp(p, "exception", 9)) return 1; break;
-        case 'f': if (!strncmp(p, "fail", 4)) return 1; break;
-        case 'i': if (!strncmp(p, "invalid", 7)) return 1; break;
-        case 'u': if (!strncmp(p, "unable", 6)) return 1; break;
-        default: break;
-        }
-    }
-    return 0;
 }
 
 void w64_log_set_force(int on) { g_log_force = on; }
@@ -125,7 +84,19 @@ static void log_emit(const char *fmt, va_list ap)
 
 void w64_log(const char *fmt, ...)
 {
-    if (!g_log_force && !log_verbose() && !log_is_error(fmt)) return;
+    if (!g_log_force && !log_verbose()) return; /* before formatting */
+    va_list ap;
+    va_start(ap, fmt);
+    log_emit(fmt, ap);
+    va_end(ap);
+}
+
+int w64_log_enabled(void) { return g_log_force || log_verbose(); }
+
+/* One-line boot identity/settings proof under loggers-off-v1. Callers
+ * must keep this to a single launch line, never per-frame. */
+void w64_log_always(const char *fmt, ...)
+{
     va_list ap;
     va_start(ap, fmt);
     log_emit(fmt, ap);
@@ -134,6 +105,7 @@ void w64_log(const char *fmt, ...)
 
 void w64_log_error(const char *fmt, ...)
 {
+    if (!g_log_force && !log_verbose()) return; /* loggers-off-v1; fatal/crash set force first */
     va_list ap;
     va_start(ap, fmt);
     log_emit(fmt, ap);
@@ -378,8 +350,15 @@ const char *w64_hostfn_name(uint64_t va)
 }
 
 static __thread uint64_t t_cur_slot;
-/* thread registry for the watchdog (W64_WATCH=<seconds>) */
-typedef struct { CPU *c; uint8_t *teb; volatile int64_t slot; uint64_t tid; volatile int suspend, parked; } treg_t;
+/* thread registry for the watchdog (W64_WATCH=<seconds>)
+ * inflight-v1: the per-thread in-flight record lives here (not in TLS) so
+ * the watchdog can read another thread's copy; 128-byte aligned so the
+ * hot COM path's stores never false-share a cacheline with a neighbour
+ * thread's registry entry. slot keeps its exact old meaning (generic
+ * dispatch + SuspendThread protocol) and is not touched by the record. */
+typedef struct { CPU *c; uint8_t *teb; volatile int64_t slot; uint64_t tid; volatile int suspend, parked;
+                 w64_inflight_t inf __attribute__((aligned(128))); } treg_t;
+__thread w64_inflight_t *w64_inflight;
 static treg_t g_threads[256];
 static int g_nthreads, g_live_threads;
 static __thread treg_t *t_reg;
@@ -574,7 +553,7 @@ static inline void hle_count(uint64_t i)
  * active SeCpu (w64_jit_sync_fault), and t_cur_slot below names the
  * import. r: 0=rax 1=rcx 2=rdx 4=rsp 8=r8. */
 uint64_t w64_qpc(void);                       /* k32_sync.c */
-void w64_cs_enter_guest(uint64_t cs);
+void w64_cs_enter_guest(uint64_t cs, uint64_t rsp);   /* rsp: inflight-v1, contended waits only */
 void w64_cs_leave_guest(uint64_t cs);
 int w64_cs_tryenter_guest(uint64_t cs);
 int w64_srw_try_x_guest(uint64_t p);
@@ -595,7 +574,7 @@ int w64_hle_call_fast_r(uint64_t *r, uint8_t (*xmm)[16], uint64_t target)
     case HF_QPF:     if (r[1]) wr64(r[1], 10000000ull); r[0] = 1; break;
     case HF_TICK:    r[0] = (uint32_t)(w64_now_ns() / 1000000ull); break;
     case HF_TICK64:  r[0] = w64_now_ns() / 1000000ull; break;
-    case HF_CS_ENTER: w64_cs_enter_guest(r[1]); break;   /* RETV: rax kept */
+    case HF_CS_ENTER: w64_cs_enter_guest(r[1], r[4]); break;   /* RETV: rax kept */
     case HF_CS_LEAVE: w64_cs_leave_guest(r[1]); break;
     case HF_CS_TRY:  r[0] = (uint64_t)w64_cs_tryenter_guest(r[1]); break;
     case HF_SRW_TRY_X:     r[0] = (uint64_t)w64_srw_try_x_guest(r[1]); break;
@@ -783,7 +762,9 @@ void w64_thread_attach(CPU *c)
     t_reg = NULL;
     for (int i = 0; i < g_nthreads && !t_reg; i++) if (!g_threads[i].c) t_reg = &g_threads[i];   /* entry of an exited thread */
     if (!t_reg && g_nthreads < 256) t_reg = &g_threads[g_nthreads++];
-    if (t_reg) { t_reg->c = c; t_reg->teb = teb; t_reg->slot = -1; t_reg->tid = tid; }
+    if (t_reg) { t_reg->c = c; t_reg->teb = teb; t_reg->slot = -1; t_reg->tid = tid;
+                 t_reg->inf.fn = t_reg->inf.rsp = t_reg->inf.seq = t_reg->inf.cs = 0; }
+    w64_inflight = t_reg ? &t_reg->inf : NULL;   /* inflight-v1; NULL only past 256 threads */
     g_live_threads++;
     pthread_mutex_unlock(&g_slot_mu);
 }
@@ -806,8 +787,10 @@ void w64_thread_detach(void)
     CPU *c = t_cpu;
     uint8_t *teb = w64_teb;
     if (!c || !teb) return;
+    w64_inflight = NULL;   /* inflight-v1: stop recording before the entry can be reused */
     pthread_mutex_lock(&g_slot_mu);
-    if (t_reg) { t_reg->c = NULL; t_reg->teb = NULL; t_reg->slot = -1; t_reg->tid = 0; }
+    if (t_reg) { t_reg->c = NULL; t_reg->teb = NULL; t_reg->slot = -1; t_reg->tid = 0;
+                 t_reg->inf.fn = t_reg->inf.rsp = t_reg->inf.seq = t_reg->inf.cs = 0; }
     g_live_threads--;
     pthread_mutex_unlock(&g_slot_mu);
     t_reg = NULL;
@@ -958,18 +941,59 @@ void w64_io_stats(unsigned long long *reads, unsigned long long *read_mb, unsign
     w64_dat_stats(dat, dat_absent);
 }
 
+/* dxvk-stage-v1/v2 (issue #1): DXVK 1.9 internal stage counters, noted by
+ * prepare.py patches (0 OMSet enter, 1 OMSet after flush, 2 OMSetUAV enter,
+ * 3 OMSetUAV after flush, 4 CS flushCommandList submit, 5 HpFlushImplicit,
+ * 6 UpdateSubresource enter, 7 after its FlushImplicit, 9/10 same for
+ * UpdateSubresource1). CI62 (660+650): OMSet balanced 284/284, render
+ * thread blocked in UpdateSubresource; enter==after-flush+1 means blocked
+ * in the flush, equal means blocked in the base update. Freeze dump only;
+ * relaxed atomics, no gameplay logging. */
+static unsigned long long g_hp_dxvk_stage[12];
+void hp_dxvk_note(int i) { if (i >= 0 && i < 12) __atomic_add_fetch(&g_hp_dxvk_stage[i], 1, __ATOMIC_RELAXED); }
+
+/* host-threads-v1 (issue #1): the freeze dump listed guest threads only;
+ * the graphics CS/pipeline-compiler host threads a guest thread may be
+ * waiting on were invisible. Bounded /proc/self/task census: name, state,
+ * wchan. Stall-only, no gameplay cost. */
+static void dump_host_threads(void)
+{
+    DIR *d = opendir("/proc/self/task");
+    if (!d) return;
+    struct dirent *de; int n = 0;
+    while ((de = readdir(d)) && n < 96) {
+        if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
+        char path[128], comm[64] = "?", state = '?', wchan[64] = "?";
+        snprintf(path, sizeof path, "/proc/self/task/%s/comm", de->d_name);
+        FILE *f = fopen(path, "r");
+        if (f) { if (fgets(comm, sizeof comm, f)) comm[strcspn(comm, "\n")] = 0; fclose(f); }
+        snprintf(path, sizeof path, "/proc/self/task/%s/stat", de->d_name);
+        f = fopen(path, "r");
+        if (f) { char buf[512]; if (fgets(buf, sizeof buf, f)) { char *rp = strrchr(buf, ')'); if (rp && rp[1] == ' ') state = rp[2]; } fclose(f); }
+        snprintf(path, sizeof path, "/proc/self/task/%s/wchan", de->d_name);
+        f = fopen(path, "r");
+        if (f) { if (fgets(wchan, sizeof wchan, f)) wchan[strcspn(wchan, "\n")] = 0; fclose(f); }
+        w64_log_always("[freeze] host tid %s %s state=%c wchan=%s", de->d_name, comm, state, wchan);
+        n++;
+    }
+    closedir(d);
+}
+
 static void dump_threads(const char *why, unsigned long presents, uint64_t stalled_s)
 {
     char io[1200]; uint64_t io_ns;
     pthread_mutex_lock(&g_io_mu);
     snprintf(io, sizeof io, "%s", g_last_io); io_ns = g_last_io_ns;
     pthread_mutex_unlock(&g_io_mu);
-    w64_log_error("[freeze] %s: presents=%lu unchanged %llus, %d threads, last IO %llus ago: %s",
+    /* stall-watch-v1: dump lines are bounded and stall-only, so they use
+     * w64_log_always -- w64_log_error is gated off in release builds and
+     * the exported log would contain no thread state at all (issue #1). */
+    w64_log_always("[freeze] %s: presents=%lu unchanged %llus, %d threads, last IO %llus ago: %s",
                   why, presents, (unsigned long long)stalled_s, g_live_threads,
                   (unsigned long long)(io_ns ? (w64_now_ns() - io_ns) / 1000000000ull : 0), io);
     /* Snapshot under lock, log after: logging flushes, and g_slot_mu blocks
      * guest thread attach/detach during legit loading. */
-    static char lines[256][640]; int nl = 0;
+    static char lines[256][896]; int nl = 0;
     pthread_mutex_lock(&g_slot_mu);
     for (int i = 0; i < g_nthreads && nl < 256; i++) {
         treg_t *t = &g_threads[i];
@@ -978,19 +1002,45 @@ static void dump_threads(const char *why, unsigned long presents, uint64_t stall
         char buf[512];
         size_t o = 0;
         uint64_t base = rd64((uint64_t)(uintptr_t)t->teb + TEB_STACK_BASE);
+        uint64_t limit = rd64((uint64_t)(uintptr_t)t->teb + TEB_STACK_LIMIT);
+        /* inflight-v1: the fast COM/CS paths run on the AOT register file,
+         * so c->rsp/c->rip can be stale exactly when a thread is blocked in
+         * one of them (CI55: the waited-on thread was unnamed, dumps
+         * identical). The recorded rsp is the guest stack at the blocked
+         * call; scan from it when it is a valid TEB stack address, else
+         * keep the old c->rsp scan -- now limit-checked too, so a stale
+         * rsp below the stack cannot fault the watchdog. seq is always
+         * printed: unchanged across dumps = blocked in one call, moved =
+         * looping through calls. Describers are lock-free, so calling
+         * them under g_slot_mu cannot deadlock on a stalled thread. */
+        uint64_t inf_fn = t->inf.fn, inf_rsp = t->inf.rsp, inf_seq = t->inf.seq, inf_cs = t->inf.cs;
+        uint64_t sp = (inf_rsp >= limit && inf_rsp < base && base - inf_rsp >= 8 && !(inf_rsp & 7)) ? inf_rsp : c->rsp;
         int n = 0;
-        for (uint64_t pp = c->rsp; pp + 8 <= base && n < 8 && pp < c->rsp + 0x4000; pp += 8) {
-            uint64_t v = rd64(pp);
-            if (w64_module_by_va(v) && v > w64_module_by_va(v)->base + 0x1000) {
-                o += (size_t)snprintf(buf + o, sizeof buf - o, " %llx", (unsigned long long)v); n++;
+        if (sp >= limit && sp < base)
+            for (uint64_t pp = sp; pp + 8 <= base && n < 8 && pp < sp + 0x4000; pp += 8) {
+                uint64_t v = rd64(pp);
+                if (w64_module_by_va(v) && v > w64_module_by_va(v)->base + 0x1000) {
+                    o += (size_t)snprintf(buf + o, sizeof buf - o, " %llx", (unsigned long long)v); n++;
+                }
             }
-        }
         buf[o] = 0;
-        snprintf(lines[nl++], 640, "[freeze] tid %#llx rip %#llx in %s |%s", (unsigned long long)t->tid, (unsigned long long)c->rip,
-                t->slot >= 0 ? (g_slots[t->slot].name ? g_slots[t->slot].name : "?") : "-", buf);
+        char inf[384] = "";
+        if (inf_fn) { char d[192]; w64_native_describe(inf_fn, d, sizeof d);
+                      snprintf(inf + strlen(inf), sizeof inf - strlen(inf), " %s", d); }
+        if (inf_cs) { char d[160]; w64_cs_describe(inf_cs, d, sizeof d);
+                      snprintf(inf + strlen(inf), sizeof inf - strlen(inf), " %s", d); }
+        snprintf(lines[nl++], 896, "[freeze] tid %#llx rip %#llx in %s seq=%llu%s |%s", (unsigned long long)t->tid, (unsigned long long)c->rip,
+                t->slot >= 0 ? (g_slots[t->slot].name ? g_slots[t->slot].name : "?") : "-",
+                (unsigned long long)inf_seq, inf, buf);
     }
     pthread_mutex_unlock(&g_slot_mu);
-    for (int i = 0; i < nl; i++) w64_log_error("%s", lines[i]);
+    for (int i = 0; i < nl; i++) w64_log_always("%s", lines[i]);
+    w64_log_always("[freeze] dxvk-stage-v1 omset=%llu/%llu omsetuav=%llu/%llu cs-submit=%llu hp-flush=%llu",
+        g_hp_dxvk_stage[0], g_hp_dxvk_stage[1], g_hp_dxvk_stage[2], g_hp_dxvk_stage[3],
+        g_hp_dxvk_stage[4], g_hp_dxvk_stage[5]);
+    w64_log_always("[freeze] dxvk-stage-v2 upd=%llu/%llu upd1=%llu/%llu",
+        g_hp_dxvk_stage[6], g_hp_dxvk_stage[7], g_hp_dxvk_stage[9], g_hp_dxvk_stage[10]);
+    dump_host_threads();
     w64_sync_dump();
 }
 
@@ -1032,13 +1082,19 @@ static void hle_top_report(int log_it)
  * dump when the present count has not moved for 5 s (boot or in game),
  * then again every 15 s while still stalled, and log recovery. Idle cost
  * is one atomic read per second. */
+/* stall-watch-v1: armed by default in release (10 s without a Present),
+ * but sparse: no periodic [load]/[hle-top] lines and at most 3 dumps per
+ * stall episode, so a healthy session logs nothing and a frozen one names
+ * its wait in the exported log. Explicit W64_WATCH=<s> keeps the old
+ * verbose behaviour; W64_WATCH=0 disables. Idle cost: 1 atomic read/s. */
+static int g_watch_sparse;
 static void *watchdog(void *arg)
 {
     uint64_t threshold_s = (uint64_t)(intptr_t)arg;
     if (!threshold_s) threshold_s = 5;
     unsigned long last = 0;
     uint64_t since = w64_now_ns(), last_dump = 0;
-    int stalled = 0; uint64_t t0 = w64_now_ns(), last_load = 0;
+    int stalled = 0, dumps = 0; uint64_t t0 = w64_now_ns(), last_load = 0;
     unsigned long long last_nullwaits = 0;
     for (;;) {
         sleep(1);
@@ -1048,10 +1104,10 @@ static void *watchdog(void *arg)
             /* Present is parked in the WSI gate by design: no [load] lines,
              * no freeze dumps, and rebase the timers so resume does not
              * instantly dump a "stall" that was just the user leaving. */
-            last = now_p; since = now; last_dump = 0; stalled = 0; last_load = now;
+            last = now_p; since = now; last_dump = 0; stalled = 0; dumps = 0; last_load = now;
             continue;
         }
-        if (now - last_load >= 10ull * 1000000000ull) { /* sparse loading timeline */
+        if (!g_watch_sparse && now - last_load >= 10ull * 1000000000ull) { /* sparse loading timeline */
             last_load = now;
             unsigned long long rd, mb, dat, ab; w64_io_stats(&rd, &mb, &dat, &ab);
             unsigned long long ex, miss, ciok, cird, svrd, rdms;
@@ -1076,13 +1132,16 @@ static void *watchdog(void *arg)
             }
         }
         if (now_p != last) {
-            if (stalled) w64_log_error("[freeze] recovered: presents %lu -> %lu", last, now_p);
-            last = now_p; since = now; stalled = 0; last_dump = 0;
+            if (stalled) w64_log_always("[freeze] recovered: presents %lu -> %lu", last, now_p);
+            last = now_p; since = now; stalled = 0; dumps = 0; last_dump = 0;
             continue;
         }
         uint64_t still_s = (now - since) / 1000000000ull;
-        if (still_s >= threshold_s && (!last_dump || now - last_dump >= 15ull * 1000000000ull)) {
-            stalled = 1; last_dump = now;
+        /* Before the first Present, slow boot loading is normal: allow 30 s.
+         * After presents have started, 10 s of none is a stall (issue #1). */
+        uint64_t eff_s = now_p ? threshold_s : (threshold_s > 30 ? threshold_s : 30);
+        if (still_s >= eff_s && dumps < 3 && (!last_dump || now - last_dump >= 15ull * 1000000000ull)) {
+            stalled = 1; last_dump = now; dumps++;
             { void w64_live_dump(void); if (getenv("W64_ALLOCLOG")) w64_live_dump(); }
             dump_threads(now_p ? "FROZEN in game" : "stuck boot, 0 presents", now_p, still_s);
         }
@@ -1166,10 +1225,13 @@ int w64_run_entry(void)
 {
     if (getenv("W64_PROF")) { pthread_t th; pthread_create(&th, NULL, profiler, NULL); }
     { const char *w = getenv("W64_WATCH");
-      int secs = w ? atoi(w) : 5; /* 0 disables; dump after 5 s without a Present,
-                                     boot or in game (see watchdog above). */
+      /* stall-watch-v1: default ON sparse (10 s); W64_WATCH=<s> verbose, =0 off.
+       * Issue #1 (Adreno 660 black screen, 0 FPS) exported no thread state
+       * because the watchdog was opt-in and its dump was logger-gated. */
+      int secs = w ? atoi(w) : 10;
+      g_watch_sparse = w == NULL;
       if (secs > 0) { pthread_t th; int e = pthread_create(&th, NULL, watchdog, (void *)(intptr_t)secs);
-                      w64_log_error("[watch] boot+freeze watchdog armed (dump at %ds without Present) (pthread_create=%d)", secs, e); } }
+                      w64_log_always("[watch] stall-watch-v1 armed sparse=%d (dump at %ds without Present, max 3/episode) (pthread_create=%d) inflight-v1=com-fn+seq+cs-contended", g_watch_sparse, secs, e); } }
     w64_log_error("[cpu] cpu-perf-v3 fast-hle=time+critsec+srw-try/release+memcpy/memset/memcmp/strchr+sinf/cosf/tanf/floorf/ceilf/sqrtf/expf/logf/powf/atan2f/fmodf/fabs hle-sample=1/32 batched-counters=1 (graphics untouched, TSO mode unchanged)");
     CPU *c = calloc(1, sizeof(CPU));
     w64_thread_attach(c);

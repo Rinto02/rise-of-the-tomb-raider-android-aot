@@ -106,12 +106,15 @@ PYEOF
   ls -lh "$AOT_ASSETS"
 fi
 
-echo "== 3/7 prepare DXVK Native D3D11 & compile built-in Vulkan shaders"
-SRC=build/dxvk-src
-if [ ! -f "$SRC/PREPARE_SHA256" ] || [ "$(cat "$SRC/PREPARE_SHA256")" != "$(sha256sum gfx/dxvk/prepare.py | cut -d' ' -f1)" ]; then
+echo "== 3/7 build modern DXVK 3.2.1 (Meson, Android WSI, dxvk-modern-v1)"
+sh tools/build_dxvk_android.sh third_party/dxvk-3.2.1 "$NDK"
+
+echo "== 3b/7 prepare DXVK native 1.9 (System driver backend, libmain19)"
+SRC19=build/dxvk-src
+if [ ! -f "$SRC19/PREPARE_SHA256" ] || [ "$(cat "$SRC19/PREPARE_SHA256")" != "$(sha256sum gfx/dxvk/prepare.py | cut -d' ' -f1)" ]; then
   git config --global --add safe.directory '*' 2>/dev/null || true
-  python3 gfx/dxvk/prepare.py third_party/dxvk-native "$SRC"
-  python3 gfx/dxvk/shaders.py "$SRC"
+  python3 gfx/dxvk/prepare.py third_party/dxvk-native "$SRC19"
+  python3 gfx/dxvk/shaders.py "$SRC19"
 fi
 
 echo "== 4/7 compile native Android libraries (arm64-v8a, 16-KiB aligned)"
@@ -139,7 +142,6 @@ if [ -z "$ROTTR_KEYSTORE" ]; then
   fi
   export ROTTR_KEYSTORE="$KS" ROTTR_KEYSTORE_PASSWORD=android ROTTR_KEY_ALIAS=rottrrecomp ROTTR_KEY_PASSWORD=android
 fi
-export ROTTR_LAZY_JIT=1
 echo "sdk.dir=$SDK" > android/local.properties
 (cd android && sh ./gradlew -q --no-daemon assembleRelease)
 VER=$(grep -o 'versionName = "[^"]*"' android/app/build.gradle.kts | cut -d'"' -f2)

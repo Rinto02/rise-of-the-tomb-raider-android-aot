@@ -57,12 +57,41 @@ import java.util.Locale;
 public class Launcher extends Activity {
     private static final int PICK_FOLDER = 1, PICK_PACK = 2, PICK_DRIVER = 3, EXPORT_LOG = 4;
     static final String PREFS = "rottrrecomp";
-    static final String PREF_RES = "res_mode";     // 540 | 720 | 900 | native
+    static final boolean LOG = "1".equals(System.getenv("W64_LOG")); // loggers-off-v1
+    static final String PREF_RES = "res_mode";     // RenderRes modes; saved 900/1080 migrate
+    static final String PREF_AA = "aa_mode";       // gfx-clarity-v1 off | fxaa | smaa, default smaa
+    static final String PREF_MOTION_BLUR = "motion_blur"; // gfx-clarity-v1, default off
+    static final String PREF_DOF = "depth_of_field";      // gfx-clarity-v1, default off
     static final String PREF_PRESET = "gfx_preset"; // low | balanced | high
     static final String PREF_FPS = "fps_cap";      // 30 | 60 | 90 | 120
     static final String PREF_TOUCH = "touch_mode"; // legacy only, deleted: touch is always on
     static final String PREF_HUD = "hud_on";       // boolean, default on
     static final String PREF_PAD_POPUP = "pad_popup"; // gamepad connected popup, default on
+    static final String PREF_WINFG = "winfg_x2";   // winfg-v1 Win-FG x2 frame generation, default off
+    static final String PREF_UPSCALE = "upscale_mode"; // upscale-v1 off | sgsr1 | fsr1, default off
+    static final String PREF_SHARPEN = "upscale_sharpen"; // low | default | high
+    static final String PREF_LANG = "game_lang";   // re2-wiring-v1 Steam spelling, default english
+    // ROTTR's Steam languages, exact Steam API spellings. The files must
+    // be in the user's own copy; this only tells the game which to use.
+    static final String[] GAME_LANGS = {"english", "french", "italian", "german",
+            "spanish", "dutch", "polish", "brazilian", "russian", "japanese",
+            "schinese", "tchinese", "koreana", "arabic"};
+    static final String[] GAME_LANG_NAMES = {"English", "French", "Italian", "German",
+            "Spanish", "Dutch", "Polish", "Portuguese (Brazil)", "Russian", "Japanese",
+            "Chinese (Simplified)", "Chinese (Traditional)", "Korean", "Arabic"};
+    static String upscaleMode(SharedPreferences p) {
+        String m = p.getString(PREF_UPSCALE, "off");
+        return "sgsr1".equals(m) || "fsr1".equals(m) ? m : "off";
+    }
+    static String sharpenMode(SharedPreferences p) {
+        String m = p.getString(PREF_SHARPEN, "default");
+        return "low".equals(m) || "high".equals(m) ? m : "default";
+    }
+    static String gameLang(SharedPreferences p) {
+        String m = p.getString(PREF_LANG, "english");
+        for (String l : GAME_LANGS) if (l.equals(m)) return m;
+        return "english";
+    }
     // core-only-v1: ZeroFG, graphics-compression and perf switches removed (2026-12-14).
     private TextView status, helpView, locationView, panelTitle, menuHint;
     private View footerHints, menuPanel;
@@ -93,7 +122,7 @@ public class Launcher extends Activity {
     private View padEditorRoot;
     private int confirmKeyDown, stickDir, lastNavDir;
     private long lastNavTime;
-    private IceRow presetBtn, resBtn, fpsBtn, hudBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
+    private IceRow presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, cameraStickBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn, exportSavesBtn;
     private IceRow gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn;
     private InputManager inputManager;
     private final InputManager.InputDeviceListener gamepadListener = new InputManager.InputDeviceListener() {
@@ -144,6 +173,7 @@ public class Launcher extends Activity {
     /** Preferred import destination: mounted volume with the most free space (prefers SD card for 23.5 GB PAK). */
     static File bestImportDir(Activity a) {
         List<File> dirs = allImportDirs(a);
+        for (File d : dirs) if (GameImporter.installed(d)) return d; // storage-v2: never split copies across volumes
         File best = dirs.get(0);
         long bestFree = GameImporter.freeBytes(best);
         for (int i = 1; i < dirs.size(); i++) {
@@ -165,15 +195,41 @@ public class Launcher extends Activity {
         return false;
     }
 
-    /** Locates installed game data across internal storage, removable SD card, and OBB dirs. */
+    /** Locates installed game data across internal storage, removable SD card, and OBB dirs.
+     * storage-v1 (issues #6/#8): Android/media/<pkg>/game is also detected
+     * (after the existing app-data locations, so current installs never
+     * move) -- a player can MOVE their game folder there instead of
+     * keeping a duplicate copy, and file managers / mod tools can reach
+     * it for DLC and mods. Saves stay in private internal storage. */
+    static List<File> installedGameDirs(Activity a) {
+        List<File> out = new ArrayList<>();
+        List<File> cand = new ArrayList<>(allImportDirs(a));
+        File[] media = a.getExternalMediaDirs();
+        if (media != null) for (File m : media) if (m != null) cand.add(new File(m, "game"));
+        cand.addAll(allObbDirs(a));
+        for (File d : cand) {
+            if (!GameImporter.installed(d)) continue;
+            boolean dup = false;
+            for (File o : out) {
+                try { if (o.getCanonicalPath().equals(d.getCanonicalPath())) dup = true; }
+                catch (Exception ignored) { if (o.getAbsolutePath().equals(d.getAbsolutePath())) dup = true; }
+            }
+            if (!dup) out.add(d);
+        }
+        return out;
+    }
     static File gameDir(Activity a) {
-        for (File d : allImportDirs(a)) {
-            if (GameImporter.installed(d)) return d;
+        List<File> installed = installedGameDirs(a);
+        return installed.isEmpty() ? bestImportDir(a) : installed.get(0);
+    }
+    private boolean importWouldDuplicate(File dest) {
+        for (File d : installedGameDirs(this)) {
+            if (!d.getAbsolutePath().equals(dest.getAbsolutePath())) {
+                showStatus(getString(R.string.status_already_installed, d.getAbsolutePath()));
+                return true;
+            }
         }
-        for (File o : allObbDirs(a)) {
-            if (GameImporter.installed(o)) return o;
-        }
-        return bestImportDir(a);
+        return false;
     }
 
     /** saves=private-v1: real app-private internal storage (data/data),
@@ -247,13 +303,29 @@ public class Launcher extends Activity {
     private String defaultPreset() { return "balanced"; }
     private int defaultFps() { return 30; } // stable pacing default: GPU-bound, 60 fluctuates + heats
     private String defaultRes() {
-        if (!isLowRamDevice()) return "540";
+        // gfx-clarity-v1: the old default was inverted (non-low-RAM got
+        // the 960-wide mode, low-RAM big panels got 1920-wide).
+        // Conservative and proven now; saved prefs are unaffected.
+        return isLowRamDevice() ? "540" : "720";
+    }
+
+    /** Real landscape panel pixels {w, h}, shared by label and game. */
+    static int[] panelSize(android.app.Activity a) {
         android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
-        getWindowManager().getDefaultDisplay().getRealMetrics(dm);
-        int maxDim = Math.max(dm.widthPixels, dm.heightPixels);
-        if (maxDim >= 2400) return "1080";
-        if (maxDim >= 1600) return "900";
-        return "720";
+        a.getWindowManager().getDefaultDisplay().getRealMetrics(dm);
+        return new int[]{Math.max(dm.widthPixels, dm.heightPixels),
+                Math.min(dm.widthPixels, dm.heightPixels)};
+    }
+
+    /** Saved/default mode mapped onto this panel (RenderRes). */
+    private String currentResMode(SharedPreferences p) {
+        int[] panel = panelSize(this);
+        return RenderRes.effectiveMode(p.getString(PREF_RES, defaultRes()), panel[0], panel[1]);
+    }
+
+    static String aaMode(SharedPreferences p) {
+        String aa = p.getString(PREF_AA, "smaa");
+        return "off".equals(aa) || "fxaa".equals(aa) ? aa : "smaa";
     }
 
     private void updateSettingButtons() {
@@ -265,17 +337,47 @@ public class Launcher extends Activity {
         else if ("high".equals(preset)) pStr = R.string.preset_high;
         presetBtn.setText(getString(R.string.setting_preset, getString(pStr)));
         presetBtn.valueText = getString(pStr);
-        presetBtn.valueSprite = "val_preset_" + ("balanced".equals(preset) || "high".equals(preset) ? preset : "low");
+        // gfx-clarity-v1: preset labels carry no AA claim any more (the
+        // Anti-Aliasing row owns it), so the old value sprites are wrong
+        // and the value is live text.
+        presetBtn.valueSprite = null;
+        presetBtn.liveValue = true;
 
-        String res = p.getString(PREF_RES, defaultRes());
-        int resStr = R.string.res_720p;
-        if ("540".equals(res)) resStr = R.string.res_540p;
-        else if ("900".equals(res)) resStr = R.string.res_900p;
-        else if ("1080".equals(res)) resStr = R.string.res_1080p;
-        else if ("native".equals(res)) resStr = R.string.res_native;
-        resBtn.setText(getString(R.string.setting_res, getString(resStr)));
-        resBtn.valueText = getString(resStr);
-        resBtn.valueSprite = "val_res_" + (java.util.Arrays.asList("540","720","900","1080","native").contains(res) ? res : "720");
+        // Actual render pixels for this panel, from the same RenderRes
+        // the game launches with. No fictional "720p" for 1280x592.
+        int[] panel = panelSize(this);
+        String res = currentResMode(p);
+        int[] rs = RenderRes.renderSize(res, panel[0], panel[1]);
+        String resLabel = ("native".equals(res) ? getString(R.string.res_native) + " " : "")
+                + rs[0] + "\u00d7" + rs[1];
+        resBtn.setText(getString(R.string.setting_res, resLabel));
+        resBtn.valueText = resLabel;
+        resBtn.valueSprite = null;
+        resBtn.liveValue = true;
+
+        if (aaBtn != null) {
+            String aa = aaMode(p);
+            String aaLabel = getString("off".equals(aa) ? R.string.hud_off
+                    : "fxaa".equals(aa) ? R.string.aa_fxaa : R.string.aa_smaa);
+            aaBtn.setText(getString(R.string.setting_aa, aaLabel));
+            aaBtn.valueText = aaLabel;
+            aaBtn.valueSprite = null;
+            aaBtn.liveValue = true;
+        }
+        if (motionBlurBtn != null) {
+            boolean mb = p.getBoolean(PREF_MOTION_BLUR, false);
+            motionBlurBtn.setText(getString(R.string.setting_motion_blur,
+                    getString(mb ? R.string.hud_on : R.string.hud_off)));
+            motionBlurBtn.valueText = getString(mb ? R.string.hud_on : R.string.hud_off);
+            motionBlurBtn.valueSprite = mb ? "val_on" : "val_off";
+        }
+        if (dofBtn != null) {
+            boolean dof = p.getBoolean(PREF_DOF, false);
+            dofBtn.setText(getString(R.string.setting_dof,
+                    getString(dof ? R.string.hud_on : R.string.hud_off)));
+            dofBtn.valueText = getString(dof ? R.string.hud_on : R.string.hud_off);
+            dofBtn.valueSprite = dof ? "val_on" : "val_off";
+        }
 
         int fps = p.getInt(PREF_FPS, defaultFps());
         fpsBtn.setText(getString(R.string.setting_fps, getString(
@@ -284,6 +386,40 @@ public class Launcher extends Activity {
         fpsBtn.valueText = getString(fps == 30 ? R.string.fps_30 : fps == 90 ? R.string.fps_90
                 : fps == 120 ? R.string.fps_120 : R.string.fps_60);
         fpsBtn.valueSprite = "val_fps_" + (fps == 30 || fps == 90 || fps == 120 ? fps : 60);
+        if (winfgBtn != null) {
+            boolean fg = p.getBoolean(PREF_WINFG, false);
+            winfgBtn.setText(getString(R.string.setting_winfg, getString(fg ? R.string.hud_on : R.string.hud_off)));
+            winfgBtn.valueText = getString(fg ? R.string.hud_on : R.string.hud_off);
+            winfgBtn.valueSprite = fg ? "val_on" : "val_off";
+        }
+        if (upscaleBtn != null) {
+            // upscale-v1: spatial FSR1/SGSR1 only. No FSR2/FSR3 row: this
+            // runtime has no motion vectors, identified depth, camera
+            // jitter or near/far/FOV, so a temporal label would be fake.
+            String up = upscaleMode(p);
+            String upLabel = getString("sgsr1".equals(up) ? R.string.upscale_sgsr1
+                    : "fsr1".equals(up) ? R.string.upscale_fsr1 : R.string.hud_off);
+            upscaleBtn.setText(getString(R.string.setting_upscale, upLabel));
+            upscaleBtn.valueText = upLabel;
+            upscaleBtn.valueSprite = null;
+            upscaleBtn.liveValue = true;
+        }
+        if (sharpenBtn != null) {
+            String sh = sharpenMode(p);
+            String shLabel = getString("low".equals(sh) ? R.string.sharpen_low
+                    : "high".equals(sh) ? R.string.sharpen_high : R.string.sharpen_default);
+            sharpenBtn.setText(getString(R.string.setting_sharpen, shLabel));
+            sharpenBtn.valueText = shLabel;
+            sharpenBtn.valueSprite = null;
+            sharpenBtn.liveValue = true;
+        }
+        if (langBtn != null) {
+            String name = GAME_LANG_NAMES[java.util.Arrays.asList(GAME_LANGS).indexOf(gameLang(p))];
+            langBtn.setText(getString(R.string.setting_language, name));
+            langBtn.valueText = name;
+            langBtn.valueSprite = null;
+            langBtn.liveValue = true;
+        }
         if (hudBtn != null) {
             boolean hud = p.getBoolean(PREF_HUD, true);
             hudBtn.setText(getString(R.string.setting_hud, getString(hud ? R.string.hud_on : R.string.hud_off)));
@@ -295,6 +431,13 @@ public class Launcher extends Activity {
         touchBtn.setText(getString(R.string.setting_touch, getString(R.string.touch_on)));
         touchBtn.valueText = getString(R.string.touch_on);
         touchBtn.valueSprite = "val_always_on";
+        if (cameraStickBtn != null) {
+            boolean hideCam = p.getBoolean(PadView.PREF_HIDE_CAMERA, false);
+            cameraStickBtn.setText(getString(R.string.setting_camera_stick,
+                    getString(hideCam ? R.string.camera_stick_hidden : R.string.camera_stick_shown)));
+            cameraStickBtn.valueText = getString(hideCam ? R.string.camera_stick_hidden : R.string.camera_stick_shown);
+            cameraStickBtn.valueSprite = hideCam ? "toggle_off" : "toggle_on";
+        }
 
         if (padPopupBtn != null) {
             boolean popup = p.getBoolean(PREF_PAD_POPUP, true);
@@ -312,7 +455,7 @@ public class Launcher extends Activity {
         drvBtn.valueSprite = selCustom != null ? null
                 : "turnip".equals(drvMode) ? "val_drv_turnip"
                 : "system".equals(drvMode) ? "val_drv_system" : "val_auto";
-        for (IceRow r : new IceRow[]{presetBtn, resBtn, fpsBtn, hudBtn, touchBtn, padPopupBtn, drvBtn}) {
+        for (IceRow r : new IceRow[]{presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, cameraStickBtn, padPopupBtn, drvBtn}) {
             if (r != null) r.invalidate();
         }
         removeDrvBtn.setVisibility(selCustom != null ? View.VISIBLE : View.GONE);
@@ -351,8 +494,32 @@ public class Launcher extends Activity {
     }
 
     private void cycleRes(int dir) {
-        cycleStringPref(PREF_RES, defaultRes(),
-                new String[]{"540", "720", "900", "1080", "native"}, dir);
+        SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+        int[] panel = panelSize(this);
+        String[] modes = RenderRes.resModes(panel[0], panel[1]);
+        int i = java.util.Arrays.asList(modes).indexOf(currentResMode(p));
+        p.edit().putString(PREF_RES,
+                modes[i < 0 ? 0 : Math.floorMod(i + dir, modes.length)]).apply();
+        updateSettingButtons();
+    }
+
+    private void cycleAa(int dir) {
+        // Authoritative AA: Off/FXAA/SMAA only. ROTTR has no TAA and the
+        // SSAAQuality enum is unproven, so SSAA is not offered or guessed
+        // (direct higher render resolution beats it here anyway).
+        cycleStringPref(PREF_AA, "smaa", new String[]{"off", "fxaa", "smaa"}, dir);
+    }
+
+    private void cycleUpscale(int dir) {
+        cycleStringPref(PREF_UPSCALE, "off", new String[]{"off", "sgsr1", "fsr1"}, dir);
+    }
+
+    private void cycleSharpen(int dir) {
+        cycleStringPref(PREF_SHARPEN, "default", new String[]{"low", "default", "high"}, dir);
+    }
+
+    private void cycleLang(int dir) {
+        cycleStringPref(PREF_LANG, "english", GAME_LANGS, dir);
     }
 
     private void cycleFps(int dir) {
@@ -423,16 +590,28 @@ public class Launcher extends Activity {
         boolean hasAot = RottrActivity.hasBundledAot(this);
         sb.append("App: v").append(BuildConfig.VERSION_NAME)
           .append(" (code ").append(BuildConfig.VERSION_CODE)
-          .append(hasAot ? ", ARM64 AOT-only rottrjit-v6" : (BuildConfig.LAZY_JIT ? ", AOT-only rottrjit-v6" : ", AOT")).append(")\n");
+          .append(hasAot ? ", ARM64 AOT-only rottrjit-v6" : ", AOT-only rottrjit-v6").append(")\n");
         sb.append("Device: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
           .append(" (Android ").append(Build.VERSION.RELEASE).append(" / API ").append(Build.VERSION.SDK_INT);
         if (Build.VERSION.SDK_INT >= 31 && Build.SOC_MODEL != null && !Build.SOC_MODEL.isEmpty()) {
             sb.append(" / SoC ").append(Build.SOC_MODEL);
         }
         sb.append(")\n");
-        sb.append("Launcher Settings: res=").append(p.getString(PREF_RES, defaultRes()))
+        int[] diagPanel = panelSize(this);
+        String diagRes = currentResMode(p);
+        int[] diagRs = RenderRes.renderSize(diagRes, diagPanel[0], diagPanel[1]);
+        sb.append("Launcher Settings: res=").append(diagRes)
+          .append(" render=").append(diagRs[0]).append('x').append(diagRs[1])
+          .append(" panel=").append(diagPanel[0]).append('x').append(diagPanel[1])
+          .append(" gfx-clarity-v1 aa=").append(aaMode(p))
+          .append(" motionblur=").append(p.getBoolean(PREF_MOTION_BLUR, false) ? 1 : 0)
+          .append(" dof=").append(p.getBoolean(PREF_DOF, false) ? 1 : 0)
           .append(" preset=").append(p.getString(PREF_PRESET, defaultPreset()))
           .append(" fps=").append(p.getInt(PREF_FPS, defaultFps()))
+          .append(" winfg-v1=").append(p.getBoolean(PREF_WINFG, false) ? "x2" : "off")
+          .append(" upscale-v1=").append(upscaleMode(p))
+          .append(" sharpen=").append(sharpenMode(p))
+          .append(" re2-wiring-v1 lang=").append(gameLang(p))
           .append(" driver=").append(p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto"))
           .append(" touch=always-on")
           .append(" pad_popup=").append(p.getBoolean(PREF_PAD_POPUP, true))
@@ -450,7 +629,7 @@ public class Launcher extends Activity {
         }
         sb.append("Menu: ice-launcher-v2 pad-nav=1 aot-cache-clear=1 launcher-font=teko-600 loaded=")
           .append(fontLauncher != null ? "1" : "0-fallback-sprites").append('\n');
-        sb.append("Touch: native-touch-v2 always-on=1 ice-hud=1 ice-popup=1 ice-tap=1 states=nav,game,weapon,aim prompt-badges=1 touch-gamepad-hide-v1 external-pad-hides-touch=1 uinput-xiaomi-kept=1 skip=missing-unproven\n");
+        sb.append("Touch: native-touch-v2 always-on=1 ice-hud=1 ice-popup=1 ice-tap=1 states=nav,game,weapon,aim prompt-badges=1 touch-gamepad-hide-v1 external-pad-hides-touch=1 uinput-xiaomi-kept=1 skip-v2 movie-only=1 corner-hold-back=1 stretch=off-deliberate\n");
         sb.append("TouchEditor: ").append(PadView.touchEditorDiagnostic(p)).append('\n');
         sb.append("GameDir: ").append(gameDir(this).getAbsolutePath()).append('\n');
         sb.append("Saves: saves=private-v1 ").append(saveDir(this).getAbsolutePath()).append('\n');
@@ -611,6 +790,58 @@ public class Launcher extends Activity {
         }
     }
 
+    /** storage-v1 (issue #8): saves live in private internal storage
+     * (fast, no shared-storage slowdown; uninstall deletes them), so
+     * give the player a real way out: copy every save file to
+     * Download/rottr-saves-<timestamp>/ via MediaStore, structure kept. */
+    private void exportSaves() {
+        String ts = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new java.util.Date());
+        String folder = "rottr-saves-" + ts;
+        new Thread(() -> {
+            int[] count = {0};
+            try {
+                exportSaveTree(saveDir(this), "", folder, count);
+                if (count[0] == 0) {
+                    ui.post(() -> showStatus(R.string.status_no_saves));
+                } else {
+                    ui.post(() -> showStatus(getString(R.string.status_saves_exported, folder, count[0])));
+                }
+            } catch (Exception e) {
+                ui.post(() -> showStatus(getString(R.string.status_saves_export_failed, String.valueOf(e.getMessage()))));
+            }
+        }, "saves-export").start();
+    }
+
+    private void exportSaveTree(File dir, String rel, String folder, int[] count) throws java.io.IOException {
+        File[] list = dir.listFiles();
+        if (list == null) return;
+        for (File f : list) {
+            String r = rel.isEmpty() ? f.getName() : rel + "/" + f.getName();
+            if (f.isDirectory()) { exportSaveTree(f, r, folder, count); continue; }
+            if (!f.isFile() || f.length() == 0) continue;
+            String parent = r.contains("/") ? r.substring(0, r.lastIndexOf('/')) : "";
+            android.content.ContentValues values = new android.content.ContentValues();
+            values.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, f.getName());
+            values.put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/octet-stream");
+            values.put(android.provider.MediaStore.Downloads.RELATIVE_PATH,
+                    Environment.DIRECTORY_DOWNLOADS + "/" + folder + (parent.isEmpty() ? "" : "/" + parent));
+            values.put(android.provider.MediaStore.Downloads.IS_PENDING, 1);
+            Uri uri = getContentResolver().insert(
+                    android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+            if (uri == null) throw new java.io.IOException("MediaStore insert returned null");
+            try (java.io.InputStream in = new java.io.FileInputStream(f);
+                 java.io.OutputStream os = getContentResolver().openOutputStream(uri, "wt")) {
+                if (os == null) throw new java.io.IOException("openOutputStream returned null");
+                byte[] buf = new byte[64 * 1024]; int n;
+                while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
+            }
+            android.content.ContentValues done = new android.content.ContentValues();
+            done.put(android.provider.MediaStore.Downloads.IS_PENDING, 0);
+            getContentResolver().update(uri, done, null, null);
+            count[0]++;
+        }
+    }
+
     // ---- ice-launcher-v2: the approved concepts themselves ----
     // v1 redrew the concepts with flat Canvas shapes and Rajdhani, and the
     // font visibly changed. v2 uses the concept images directly (see
@@ -747,6 +978,10 @@ public class Launcher extends Activity {
         String icon, labelSprite, labelText = "", valueSprite, valueText = "";
         int mode = MODE_NONE;
         boolean menuRow;
+        // gfx-clarity-v1: a value with no sprite (actual pixels, AA)
+        // still draws in the launcher font instead of falling back to
+        // Noto or reusing a wrong concept sprite.
+        boolean liveValue;
         IceRow() { super(Launcher.this); }
 
         @Override public boolean performClick() {
@@ -813,8 +1048,8 @@ public class Launcher extends Activity {
                         Math.max(avail, px(60)), android.text.TextUtils.TruncateAt.END);
                 drawCentredText(cv, s.toString(), w - px(42) - t.measureText(s.toString()), cy, t);
             } else if (mode == MODE_CHEV) {
-                boolean tekoValue = fontLauncher != null && valueSprite != null && !valueText.isEmpty();
-                android.graphics.Bitmap v = !tekoValue && enSprites ? ice(valueSprite) : null;
+                boolean tekoValue = fontLauncher != null && (valueSprite != null || liveValue) && !valueText.isEmpty();
+                android.graphics.Bitmap v = !tekoValue && !liveValue && enSprites ? ice(valueSprite) : null;
                 Paint t = tekoValue ? launcherPaint(62, Color.rgb(205, 232, 245))
                         : new Paint(Paint.ANTI_ALIAS_FLAG);
                 if (!tekoValue) {
@@ -1305,7 +1540,7 @@ public class Launcher extends Activity {
         String report = "saves=private-v1 copied=" + counts[0] + " kept-newer=" + counts[1]
                 + " failed=" + counts[2] + " took=" + (System.currentTimeMillis() - t0)
                 + "ms dst=" + dst.getAbsolutePath() + " (originals untouched)";
-        android.util.Log.i("ROTTRRecomp", "[saves] " + report);
+        if (LOG) android.util.Log.i("ROTTRRecomp", "[saves] " + report);
         try {
             java.nio.file.Files.write(new File(a.getFilesDir(), ".saves_private_v1_report").toPath(),
                     report.getBytes(StandardCharsets.UTF_8));
@@ -1396,7 +1631,7 @@ public class Launcher extends Activity {
             fontLauncher = new Typeface.Builder(getAssets(), "fonts/Teko-wght.ttf")
                     .setFontVariationSettings("'wght' 600").build();
             if (fontLauncher == null) throw new IllegalStateException("Builder returned null");
-            android.util.Log.i("ROTTR", "launcher-font=teko-600 loaded=1");
+            if (LOG) android.util.Log.i("ROTTR", "launcher-font=teko-600 loaded=1");
         } catch (Throwable t) {
             // Loud, safe fallback: concept label/header sprites, same layout.
             fontLauncher = null;
@@ -1509,7 +1744,14 @@ public class Launcher extends Activity {
         packBtn = featureButton(R.string.btn_import_pack, v -> pickPack());
         presetBtn = featureButton(0, v -> cyclePreset(1));
         resBtn = featureButton(0, v -> cycleRes(1));
+        aaBtn = featureButton(0, v -> cycleAa(1));
+        motionBlurBtn = featureButton(0, v -> togglePref(PREF_MOTION_BLUR, false));
+        dofBtn = featureButton(0, v -> togglePref(PREF_DOF, false));
         fpsBtn = featureButton(0, v -> cycleFps(1));
+        winfgBtn = featureButton(0, v -> togglePref(PREF_WINFG, false));
+        upscaleBtn = featureButton(0, v -> cycleUpscale(1));
+        sharpenBtn = featureButton(0, v -> cycleSharpen(1));
+        langBtn = featureButton(0, v -> cycleLang(1));
         hudBtn = featureButton(0, v -> togglePref(PREF_HUD, true));
         drvBtn = featureButton(0, v -> cycleDriver(1));
         importDrvBtn = featureButton(R.string.btn_import_driver, v -> pickDriver());
@@ -1524,6 +1766,7 @@ public class Launcher extends Activity {
             }
         });
         touchBtn = featureButton(0, v -> showStatus(getString(R.string.setting_touch, getString(R.string.touch_on))));
+        cameraStickBtn = featureButton(0, v -> togglePref(PadView.PREF_HIDE_CAMERA, false));
         gamepadBtn = featureButton(0, v -> {
             updateGamepadButton();
             List<InputDevice> pads = PadView.realGamepads();
@@ -1548,6 +1791,7 @@ public class Launcher extends Activity {
                     .remove(PadView.PREF_PAD_CUSTOM)
                     .remove(PadView.PREF_NATIVE_SCALE)
                     .remove(PadView.PREF_PAD_OPACITY)
+                    .remove(PadView.PREF_HIDE_CAMERA)
                     .putBoolean(PREF_PAD_POPUP, true)
                     .apply();
             updateSettingButtons();
@@ -1568,13 +1812,27 @@ public class Launcher extends Activity {
         });
         copyLogBtn = featureButton(R.string.btn_copy_log, v -> copyRuntimeLog());
         exportLogBtn = featureButton(R.string.btn_export_log, v -> exportRuntimeLog());
+        exportSavesBtn = featureButton(R.string.btn_export_saves, v -> exportSaves());
 
         setupRow(presetBtn, "ic_gear", "lbl_preset", R.string.label_preset, MODE_CHEV);
         setupRow(resBtn, "ic_monitor", "lbl_resolution", R.string.label_resolution, MODE_CHEV);
+        // gfx-clarity-v1: no new sprites (CI pins 78); existing icons,
+        // live launcher-font labels.
+        setupRow(aaBtn, "ic_monitor", null, R.string.label_aa, MODE_CHEV);
+        setupRow(motionBlurBtn, "ic_sliders", null, R.string.label_motion_blur, MODE_CHEV);
+        setupRow(dofBtn, "ic_sliders", null, R.string.label_dof, MODE_CHEV);
         setupRow(fpsBtn, "ic_gauge", "lbl_framerate", R.string.label_framerate, MODE_CHEV);
+        // winfg-v1: no new sprites (CI pins 78); gauge icon reused, label
+        // is live launcher-font text, value reuses val_on/val_off.
+        setupRow(winfgBtn, "ic_gauge", null, R.string.label_winfg, MODE_CHEV);
+        // upscale-v1 / re2-wiring-v1: no new sprites (CI pins 78).
+        setupRow(upscaleBtn, "ic_monitor", null, R.string.label_upscale, MODE_CHEV);
+        setupRow(sharpenBtn, "ic_sliders", null, R.string.label_sharpen, MODE_CHEV);
+        setupRow(langBtn, "ic_info", null, R.string.label_language, MODE_CHEV);
         setupRow(drvBtn, "ic_chip", "lbl_vulkan", R.string.label_vulkan, MODE_CHEV);
         setupRow(hudBtn, "ic_hud", "lbl_hud", R.string.label_hud, MODE_CHEV);
         setupRow(touchBtn, "ic_touch", "lbl_touch", R.string.label_touch, MODE_CHEV);
+        setupRow(cameraStickBtn, "ic_touch", null, R.string.label_camera_stick, MODE_TOGGLE);
         setupRow(gamepadBtn, "ic_pad2", "lbl_gamepad", R.string.label_gamepad, MODE_RIGHT);
         setupRow(padCustomizeBtn, "ic_wrench", "lbl_customize", 0, MODE_ARROW);
         setupRow(padPopupBtn, "ic_popup", "lbl_popup", R.string.label_popup, MODE_TOGGLE);
@@ -1586,6 +1844,7 @@ public class Launcher extends Activity {
         setupRow(clearJitBtn, "ic_trash", "lbl_clearcache", R.string.label_clear_cache, MODE_RIGHT);
         setupRow(copyLogBtn, "ic_archive", "lbl_copylog", 0, MODE_NONE);
         setupRow(exportLogBtn, "ic_download", "lbl_exportlog", 0, MODE_NONE);
+        setupRow(exportSavesBtn, "ic_download", null, 0, MODE_NONE);
 
         locationView = new TextView(this);
         locationView.setTextColor(CREAM);
@@ -1604,15 +1863,24 @@ public class Launcher extends Activity {
         // and HUD moved here from Options (same prefs, reachable once);
         // importing or removing a custom driver stays in Options.
         LinearLayout pageGfx = categoryPage();
-        addFeature(pageGfx, presetBtn, 132, 12);
-        addFeature(pageGfx, resBtn, 132, 12);
-        addFeature(pageGfx, fpsBtn, 132, 12);
-        addFeature(pageGfx, drvBtn, 132, 12);
-        addFeature(pageGfx, hudBtn, 132, 12);
+        // gfx-clarity-v1 rows in the same scrolling panel (pad focus
+        // scrolls the cursor on screen); 96 px rows like Controls.
+        addFeature(pageGfx, presetBtn, 96, 10);
+        addFeature(pageGfx, resBtn, 96, 10);
+        addFeature(pageGfx, aaBtn, 96, 10);
+        addFeature(pageGfx, motionBlurBtn, 96, 10);
+        addFeature(pageGfx, dofBtn, 96, 10);
+        addFeature(pageGfx, fpsBtn, 96, 10);
+        addFeature(pageGfx, winfgBtn, 96, 10);
+        addFeature(pageGfx, upscaleBtn, 96, 10);
+        addFeature(pageGfx, sharpenBtn, 96, 10);
+        addFeature(pageGfx, drvBtn, 96, 10);
+        addFeature(pageGfx, hudBtn, 96, 10);
 
         // Controls: existing real gamepad/touch layout customization.
         LinearLayout pageControls = categoryPage();
         addFeature(pageControls, touchBtn, 96, 10);
+        addFeature(pageControls, cameraStickBtn, 96, 10);
         // Dynamic only: real connected pad name(s) or none, never a fake pad.
         addFeature(pageControls, gamepadBtn, 96, 10);
         addFeature(pageControls, padCustomizeBtn, 96, 10);
@@ -1627,12 +1895,14 @@ public class Launcher extends Activity {
         // data pack / import driver / clear cache / logs, then the game
         // location, help and About text below the rows.
         LinearLayout pageOptions = categoryPage();
+        addFeature(pageOptions, langBtn, 100, 10);
         addFeature(pageOptions, importBtn, 100, 10);
         addFeature(pageOptions, packBtn, 100, 10);
         addFeature(pageOptions, importDrvBtn, 100, 10);
         addFeature(pageOptions, removeDrvBtn, 100, 10);
         if (clearJitBtn != null) addFeature(pageOptions, clearJitBtn, 100, 10);
         addFeature(pageOptions, exportLogBtn, 100, 10);
+        addFeature(pageOptions, exportSavesBtn, 100, 10);
         addFeature(pageOptions, copyLogBtn, 100, 10);
         if (fontLauncher == null && enSprites && ice("lbl_about") != null) {
             ImageView aboutHdr = new ImageView(this);
@@ -1676,20 +1946,29 @@ public class Launcher extends Activity {
         // forward, exactly as the old buttons behaved.
         cyclers.put(presetBtn, this::cyclePreset);
         cyclers.put(resBtn, this::cycleRes);
+        cyclers.put(aaBtn, this::cycleAa);
+        cyclers.put(motionBlurBtn, d -> togglePref(PREF_MOTION_BLUR, false));
+        cyclers.put(dofBtn, d -> togglePref(PREF_DOF, false));
         cyclers.put(fpsBtn, this::cycleFps);
+        cyclers.put(winfgBtn, d -> togglePref(PREF_WINFG, false));
+        cyclers.put(upscaleBtn, this::cycleUpscale);
+        cyclers.put(sharpenBtn, this::cycleSharpen);
+        cyclers.put(langBtn, this::cycleLang);
         cyclers.put(hudBtn, d -> togglePref(PREF_HUD, true));
         cyclers.put(drvBtn, this::cycleDriver);
         cyclers.put(padPopupBtn, d -> togglePref(PREF_PAD_POPUP, true));
+        cyclers.put(cameraStickBtn, d -> togglePref(PadView.PREF_HIDE_CAMERA, false));
 
         // Focus order, exactly the rows above. Disabled/hidden rows
         // (empty cache, no custom driver) are skipped live.
-        pageButtons.add(new ArrayList<>(java.util.Arrays.asList(presetBtn, resBtn, fpsBtn, drvBtn, hudBtn)));
+        pageButtons.add(new ArrayList<>(java.util.Arrays.asList(presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, drvBtn, hudBtn)));
         pageButtons.add(new ArrayList<>(java.util.Arrays.asList(
-                touchBtn, gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn)));
+                touchBtn, cameraStickBtn, gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn)));
         List<Button> optionRows = new ArrayList<>(java.util.Arrays.asList(
-                importBtn, packBtn, importDrvBtn, removeDrvBtn));
+                langBtn, importBtn, packBtn, importDrvBtn, removeDrvBtn));
         if (clearJitBtn != null) optionRows.add(clearJitBtn);
         optionRows.add(exportLogBtn);
+        optionRows.add(exportSavesBtn);
         optionRows.add(copyLogBtn);
         optionRows.add(repoBtn);
         pageButtons.add(optionRows);
@@ -1890,11 +2169,16 @@ public class Launcher extends Activity {
         File target = bestImportDir(this);
         String targetKind = getString(isSdCard(this, target) ? R.string.status_source_sdcard : R.string.status_source_internal);
         File obb = getObbDir();
+        File[] mediaDirs = getExternalMediaDirs();
+        File mediaGame = mediaDirs != null && mediaDirs.length > 0 && mediaDirs[0] != null
+                ? new File(mediaDirs[0], "game") : null;
+        if (mediaGame != null) mediaGame.mkdirs();
         helpView.setText(getString(R.string.help_text,
                 targetKind,
                 GameImporter.freeBytes(target) / 1e9,
                 target.getAbsolutePath(),
                 obb != null ? obb.getAbsolutePath() : "Android/obb/com.rottr.android",
+                mediaGame != null ? mediaGame.getAbsolutePath() : "Android/media/com.rottr.android/game",
                 saveDir(this).getAbsolutePath(),
                 userDir(this).getAbsolutePath()));
 
@@ -1903,7 +2187,7 @@ public class Launcher extends Activity {
         List<File> packSearch = new ArrayList<>(allObbDirs(this));
         packSearch.add(GameImporter.HUB_FALLBACK);
         File pack = ok ? null : GameImporter.findPack(packSearch);
-        if (pack != null && importer == null) { unpack(pack, pack::delete); return; }
+        if (pack != null && importer == null) { unpack(pack, null); return; } // storage-v2: never auto-delete the ZIP
         play.setEnabled(true);
         play.setAlpha(1f);
         play.setText(R.string.menu_start);
@@ -1911,10 +2195,20 @@ public class Launcher extends Activity {
         ensureValidFocus();
         if (ok) {
             String src;
-            if (isSdCard(this, found)) src = getString(R.string.status_source_sdcard);
+            boolean isMedia = mediaGame != null && found.getAbsolutePath().startsWith(mediaDirs[0].getAbsolutePath());
+            if (isMedia) src = getString(R.string.status_source_media);
+            else if (isSdCard(this, found)) src = getString(R.string.status_source_sdcard);
             else if (obb != null && found.getAbsolutePath().startsWith(obb.getAbsolutePath())) src = getString(R.string.status_source_hub);
             else src = getString(R.string.status_source_internal);
-            locationView.setText(getString(R.string.status_data_found, src, found.getAbsolutePath()));
+            String loc = getString(R.string.status_data_found, src, found.getAbsolutePath());
+            List<File> copies = installedGameDirs(this);
+            if (copies.size() > 1) {
+                StringBuilder others = new StringBuilder();
+                for (int i = 1; i < copies.size(); i++) others.append("\n").append(copies.get(i).getAbsolutePath());
+                loc += "\n" + getString(R.string.status_duplicate_copies, found.getAbsolutePath(), others.toString());
+                android.util.Log.i("ROTTRRecomp", "[storage] storage-v2 copies=" + copies.size() + " active=" + found.getAbsolutePath());
+            }
+            locationView.setText(loc);
         } else {
             locationView.setText(R.string.status_no_data);
         }
@@ -1936,8 +2230,9 @@ public class Launcher extends Activity {
     }
 
     private void unpack(File pack, Runnable afterwards) {
-        setBusy(true);
         File dest = bestImportDir(this);
+        if (importWouldDuplicate(dest)) return;
+        setBusy(true);
         importer = new GameImporter(this, dest, (file, done, total, bps) -> ui.post(() -> {
             bar.setProgress(total > 0 ? (int) (done * 1000 / total) : 0);
             String rate = bps > 0 ? String.format(Locale.ROOT, " (%.0f MB/s)", bps / 1e6) : "";
@@ -1978,9 +2273,16 @@ public class Launcher extends Activity {
         i.putExtra("game_dir", gameDir(this).getAbsolutePath());
         i.putExtra("user_dir", userDir(this).getAbsolutePath());
         i.putExtra("save_dir", saveDir(this).getAbsolutePath());
-        i.putExtra("res_mode", p.getString(PREF_RES, defaultRes()));
+        i.putExtra("res_mode", currentResMode(p));
+        i.putExtra("aa_mode", aaMode(p));
+        i.putExtra("motion_blur", p.getBoolean(PREF_MOTION_BLUR, false));
+        i.putExtra("depth_of_field", p.getBoolean(PREF_DOF, false));
         i.putExtra("gfx_preset", p.getString(PREF_PRESET, defaultPreset()));
         i.putExtra("fps_cap", p.getInt(PREF_FPS, defaultFps()));
+        i.putExtra("winfg_x2", p.getBoolean(PREF_WINFG, false));
+        i.putExtra("upscale_mode", upscaleMode(p));
+        i.putExtra("upscale_sharpen", sharpenMode(p));
+        i.putExtra("game_lang", gameLang(p));
         i.putExtra("pad_popup", p.getBoolean(PREF_PAD_POPUP, true));
         i.putExtra("hud_on", p.getBoolean(PREF_HUD, true));
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
@@ -1996,6 +2298,7 @@ public class Launcher extends Activity {
     }
 
     private void pickPack() {
+        if (importWouldDuplicate(bestImportDir(this))) return;
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("*/*");
@@ -2109,6 +2412,7 @@ public class Launcher extends Activity {
     }
 
     private void pickFolder() {
+        if (importWouldDuplicate(bestImportDir(this))) return;
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         startActivityForResult(i, PICK_FOLDER);
     }
@@ -2155,9 +2459,7 @@ public class Launcher extends Activity {
             try {
                 packFd = getContentResolver().openFileDescriptor(doc, "r");
                 if (packFd == null) { showStatus(R.string.status_pack_unreadable); return; }
-                unpack(null, () -> {
-                    try { android.provider.DocumentsContract.deleteDocument(getContentResolver(), doc); } catch (Exception ignored) { }
-                });
+                unpack(null, null); // storage-v2: ZIP stays; delete manually after menu
             } catch (Exception e) {
                 showStatus(getString(R.string.status_pack_unreadable_err, String.valueOf(e.getMessage())));
             }

@@ -56,7 +56,7 @@ replace("src/util/util_vector.h", "    _mm_store_ps(result.data, value);", "    
 replace("src/util/log/log.cpp", '#include "log.h"\n',
         '#include "log.h"\nextern "C" __attribute__((weak)) void hp_dxvk_log(int level, const char* line);\n')
 replace("src/util/log/log.cpp", "        std::cerr << prefix << line << std::endl;\n",
-        "        std::cerr << prefix << line << std::endl;\n        if (hp_dxvk_log) hp_dxvk_log(int(level), line.c_str());\n")
+        "        if (hp_dxvk_log) hp_dxvk_log(int(level), line.c_str()); /* adreno660-v1: no cerr spam */\n")
 
 # ---- Android presents landscape images as SUBOPTIMAL every frame ----------
 replace("src/d3d11/d3d11_swapchain.cpp",
@@ -84,9 +84,9 @@ replace("src/d3d11/d3d11_options.cpp",
         "    this->floatControls         = config.getOption<bool>(\"d3d11.floatControls\",\n"
         "      devInfo.khrDeviceDriverProperties.driverID != VK_DRIVER_ID_QUALCOMM_PROPRIETARY_KHR);")
 # ---- implicit flush at render-target changes under the bridge's control ----------
-replace("src/d3d11/d3d11_context_imm.cpp", '          ID3D11DepthStencilView*           pDepthStencilView) {\n    FlushImplicit(TRUE);\n    \n    D3D11DeviceContext::OMSetRenderTargets(', '          ID3D11DepthStencilView*           pDepthStencilView) {\n    if (int m = hp_rp_mode()) { if (m == 2) Flush(); else TmBarrier(); } else if (hp_rt_change_flush()) FlushImplicit(TRUE);\n    \n    D3D11DeviceContext::OMSetRenderTargets(')
-replace("src/d3d11/d3d11_context_imm.cpp", '    const UINT*                             pUAVInitialCounts) {\n    FlushImplicit(TRUE);\n\n    D3D11DeviceContext::OMSetRenderTargetsAndUnorderedAccessViews(', '    const UINT*                             pUAVInitialCounts) {\n    if (int m = hp_rp_mode()) { if (m == 2) Flush(); else TmBarrier(); } else if (hp_rt_change_flush()) FlushImplicit(TRUE);\n\n    D3D11DeviceContext::OMSetRenderTargetsAndUnorderedAccessViews(')
-replace("src/d3d11/d3d11_context_imm.cpp", 'namespace dxvk {\n  \n  D3D11ImmediateContext::D3D11ImmediateContext(', '// tm: the bridge places the submission boundaries between render passes itself (rp_split\n// in gfx/d3d11_bridge.cpp), because on Adreno a boundary between certain passes decides\n// whether a frame comes out right. DXVK\'s timer-driven flush at a render-target change\n// would add one wherever 750 us happen to have passed. g_hp_dxvk_implicit_flush = 0 turns\n// that one off (the other implicit flushes -- query polls, busy resources -- stay);\n// HP_DXVK_IMPLICIT_FLUSH sets it, the bridge chooses the default.\nextern "C" { int g_hp_dxvk_implicit_flush = -1; int hp_rp_mode(void); }\nstatic inline bool hp_rt_change_flush() {\n  if (g_hp_dxvk_implicit_flush < 0) {\n    const char* e = getenv("HP_DXVK_IMPLICIT_FLUSH");\n    g_hp_dxvk_implicit_flush = e && *e ? atoi(e) : 1;\n  }\n  return g_hp_dxvk_implicit_flush != 0;\n}\n\nnamespace dxvk {\n  \n  D3D11ImmediateContext::D3D11ImmediateContext(')
+replace("src/d3d11/d3d11_context_imm.cpp", '          ID3D11DepthStencilView*           pDepthStencilView) {\n    FlushImplicit(TRUE);\n    \n    D3D11DeviceContext::OMSetRenderTargets(', '          ID3D11DepthStencilView*           pDepthStencilView) {\n    hp_dxvk_note(0); if (int m = hp_rp_mode()) { if (m == 2) Flush(); else TmBarrier(); } else if (hp_rt_change_flush()) FlushImplicit(TRUE); hp_dxvk_note(1);\n    \n    D3D11DeviceContext::OMSetRenderTargets(')
+replace("src/d3d11/d3d11_context_imm.cpp", '    const UINT*                             pUAVInitialCounts) {\n    FlushImplicit(TRUE);\n\n    D3D11DeviceContext::OMSetRenderTargetsAndUnorderedAccessViews(', '    const UINT*                             pUAVInitialCounts) {\n    hp_dxvk_note(2); if (int m = hp_rp_mode()) { if (m == 2) Flush(); else TmBarrier(); } else if (hp_rt_change_flush()) FlushImplicit(TRUE); hp_dxvk_note(3);\n\n    D3D11DeviceContext::OMSetRenderTargetsAndUnorderedAccessViews(')
+replace("src/d3d11/d3d11_context_imm.cpp", 'namespace dxvk {\n  \n  D3D11ImmediateContext::D3D11ImmediateContext(', '// tm: the bridge places the submission boundaries between render passes itself (rp_split\n// in gfx/d3d11_bridge.cpp), because on Adreno a boundary between certain passes decides\n// whether a frame comes out right. DXVK\'s timer-driven flush at a render-target change\n// would add one wherever 750 us happen to have passed. g_hp_dxvk_implicit_flush = 0 turns\n// that one off (the other implicit flushes -- query polls, busy resources -- stay);\n// HP_DXVK_IMPLICIT_FLUSH sets it, the bridge chooses the default.\nextern "C" { int g_hp_dxvk_implicit_flush = -1; int hp_rp_mode(void); void hp_dxvk_note(int); }\nstatic inline bool hp_rt_change_flush() {\n  if (g_hp_dxvk_implicit_flush < 0) {\n    const char* e = getenv("HP_DXVK_IMPLICIT_FLUSH");\n    g_hp_dxvk_implicit_flush = e && *e ? atoi(e) : 1;\n  }\n  return g_hp_dxvk_implicit_flush != 0;\n}\n\nnamespace dxvk {\n  \n  D3D11ImmediateContext::D3D11ImmediateContext(')
 replace("src/d3d11/d3d11_context_imm.cpp", '#include "d3d11_cmdlist.h"', '#include <cstdlib>\n#include "d3d11_cmdlist.h"')
 
 # ---- Command buffers in flight ---------------------------------------------
@@ -393,6 +393,7 @@ replace(PC, "    if ((status = m_vkd->vkCreateSwapchainKHR(m_vkd->device(),\n   
         "      return status;\n"
         "    }\n")
 replace(SW, "    if (status != VK_SUCCESS && status != VK_SUBOPTIMAL_KHR)\n      RecreateSwapChain(m_vsync);",
+        "    if (status != VK_SUCCESS && status != VK_SUBOPTIMAL_KHR)\n      Logger::err(str::format(\"device-reset-v1 present-status=\", int(status)));\n"
         "    if ((status != VK_SUCCESS && status != VK_SUBOPTIMAL_KHR) || !m_presenter->hasSwapChain() || m_presenter->surfaceStale())\n      RecreateSwapChain(m_vsync);")
 
 CH = "src/d3d11/d3d11_context_imm.h"
@@ -897,7 +898,7 @@ replace("src/dxvk/dxvk_shader.cpp",
         "  : m_stage(stage), m_code(code), m_spirvBytes(code.size()), m_interface(iface),\n    m_options(options), m_constData(std::move(constData)) {")
 replace("src/dxvk/dxvk_context.cpp",
         '#include "dxvk_context.h"\n',
-        '#include "dxvk_context.h"\n#include <algorithm>\n#include <cstdlib>\n#include <cstring>\n#include <mutex>\n#include <unordered_set>\n')
+        '#include "dxvk_context.h"\n#include <algorithm>\n#include <cstdlib>\n#include <cstring>\n#include <mutex>\n#include <unordered_set>\nextern "C" void hp_dxvk_note(int);\n')
 replace("src/dxvk/dxvk_context.cpp",
         "  void DxvkContext::dispatch(\n          uint32_t x,\n          uint32_t y,\n          uint32_t z) {\n",
         "  static bool hpAdrenoSkipMegaCs(const Rc<DxvkDevice>& dev, const Rc<DxvkShader>& cs) {\n"
@@ -979,11 +980,19 @@ replace("src/dxgi/dxgi_adapter.cpp",
         "    pDesc->DedicatedVideoMemory           = deviceMemory;")
 
 # ---- Custom Vulkan driver hook (libadrenotools / Turnip / user custom .zip/.so) ----------------
+# winfg-v1: the loader entry is a trampoline over the raw driver GIPA
+# (gfx/winfg/winfg_presenter.cpp); a custom driver swaps the raw entry
+# underneath, Win-FG off is a pure pass-through.
 replace("src/vulkan/vulkan_loader.cpp",
         "  static const PFN_vkGetInstanceProcAddr GetInstanceProcAddr = vkGetInstanceProcAddr;\n",
-        "  static PFN_vkGetInstanceProcAddr GetInstanceProcAddr = vkGetInstanceProcAddr;\n"
+        "  static PFN_vkGetInstanceProcAddr GetInstanceProcAddrRaw = vkGetInstanceProcAddr;\n"
+        "  extern \"C\" PFN_vkVoidFunction rottr_winfg_gipa(void* real, VkInstance inst, const char* name);\n"
+        "  static PFN_vkVoidFunction VKAPI_CALL rottrGipa(VkInstance inst, const char* name) {\n"
+        "    return rottr_winfg_gipa(reinterpret_cast<void*>(GetInstanceProcAddrRaw), inst, name);\n"
+        "  }\n"
+        "  static PFN_vkGetInstanceProcAddr GetInstanceProcAddr = rottrGipa;\n"
         "  extern \"C\" void dxvkAndroidSetInstanceProcAddr(void* entry) {\n"
-        "    if (entry) GetInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(entry);\n"
+        "    if (entry) GetInstanceProcAddrRaw = reinterpret_cast<PFN_vkGetInstanceProcAddr>(entry);\n"
         "  }\n")
 
 # ---- Adreno TBDR & GPU optimization A/B switches + HP_GPU_PROF hardware timestamp profiler ----
@@ -998,14 +1007,14 @@ replace("src/d3d11/d3d11_context_imm.cpp",
 replace("src/d3d11/d3d11_context_imm.cpp",
         "    FlushImplicit(FALSE);\n\n"
         "    D3D11DeviceContext::UpdateSubresource(",
-        "    { static int f = -1; if (f < 0) { const char* e = getenv(\"HP_DXVK_FULL_NO_IFLUSH\"); f = (e && atoi(e) != 0) ? 1 : 0; }\n"
-        "      if (!f) FlushImplicit(FALSE); }\n\n"
+        "    hp_dxvk_note(6); { static int f = -1; if (f < 0) { const char* e = getenv(\"HP_DXVK_FULL_NO_IFLUSH\"); f = (e && atoi(e) != 0) ? 1 : 0; }\n"
+        "      if (!f) FlushImplicit(FALSE); } hp_dxvk_note(7);\n\n"
         "    D3D11DeviceContext::UpdateSubresource(")
 replace("src/d3d11/d3d11_context_imm.cpp",
         "    FlushImplicit(FALSE);\n\n"
         "    D3D11DeviceContext::UpdateSubresource1(",
-        "    { static int f = -1; if (f < 0) { const char* e = getenv(\"HP_DXVK_FULL_NO_IFLUSH\"); f = (e && atoi(e) != 0) ? 1 : 0; }\n"
-        "      if (!f) FlushImplicit(FALSE); }\n\n"
+        "    hp_dxvk_note(9); { static int f = -1; if (f < 0) { const char* e = getenv(\"HP_DXVK_FULL_NO_IFLUSH\"); f = (e && atoi(e) != 0) ? 1 : 0; }\n"
+        "      if (!f) FlushImplicit(FALSE); } hp_dxvk_note(10);\n\n"
         "    D3D11DeviceContext::UpdateSubresource1(")
 
 # 1b) Optional FlushImplicit interval override (HP_DXVK_FLUSH_US; default stays MinFlushIntervalUs=750
@@ -1629,7 +1638,7 @@ replace("src/d3d11/d3d11_context_imm.cpp",
         "    D3D10DeviceLock lock = LockContext();\n"
         "    EmitCs([cProf = (on != 0)] (DxvkContext* ctx) { ctx->hpProfEndFrame(cProf); });\n"
         "  }\n\n"
-        "  void D3D11ImmediateContext::HpFlushImplicit() {\n"
+        "  void D3D11ImmediateContext::HpFlushImplicit() { hp_dxvk_note(5);\n"
         "    m_parent->FlushInitContext();\n"
         "    D3D10DeviceLock lock = LockContext();\n"
         "    if (m_csIsBusy || !m_csChunk->empty()) {\n"
@@ -1667,6 +1676,7 @@ replace("src/dxvk/dxvk_context.cpp",
         "  void DxvkContext::flushCommandList() {\n"
         "    m_hpDeferredFlush = false;\n"
         "    if (m_profFrame) m_profSubmits++;\n"
+        "    hp_dxvk_note(4);\n"
         "    m_device->submitCommandList(")
 replace("src/dxvk/dxvk_context.cpp",
         "  void DxvkContext::tmFullBarrier() {",
@@ -1883,7 +1893,7 @@ replace("src/dxvk/dxvk_renderpass.cpp",
 replace("src/dxvk/dxvk_renderpass.cpp",
         "      Logger::info(\"hp: TBDR read-only depth VK_ATTACHMENT_STORE_OP_NONE enabled\");\n",
         "      Logger::info(\"hp: TBDR read-only depth VK_ATTACHMENT_STORE_OP_NONE enabled\");\n"
-        "    Logger::warn(\"gfx-perf-v2 tbdr-opt rp-opt2 robust-off async+pipeline-cache (DXVK 1.9.2b, no graphics cuts)\");\n")
+        "    Logger::warn(str::format(\"gfx-perf-v2 live tbdr=\", getenv(\"HP_DXVK_TBDR_OPT\") ? getenv(\"HP_DXVK_TBDR_OPT\") : \"default\", \" rp-opt=\", getenv(\"HP_DXVK_RP_OPT\") ? getenv(\"HP_DXVK_RP_OPT\") : \"default\", \" no-robust=\", getenv(\"HP_DXVK_NO_ROBUST\") ? getenv(\"HP_DXVK_NO_ROBUST\") : \"default\", \" implicit-flush=\", getenv(\"HP_DXVK_IMPLICIT_FLUSH\") ? getenv(\"HP_DXVK_IMPLICIT_FLUSH\") : \"default\", \" eds=\", getenv(\"HP_DXVK_EDS\") ? getenv(\"HP_DXVK_EDS\") : \"default\"));\n")
 
 # ---- cutscene-stretch-v2: pillarbox crop in the present blit ------------------
 # Device screenshots (2026-12-15): menu and gameplay fill the 960x448
@@ -1937,7 +1947,7 @@ replace("src/d3d11/d3d11_swapchain.cpp",
         "  HRESULT D3D11SwapChain::PresentImage(UINT SyncInterval) {\n",
         r"""  bool D3D11SwapChain::HpCutEnabled() {
     static int on = -1;
-    if (on < 0) { const char* e = getenv("HP_CUTSCENE_STRETCH"); on = (e && *e && std::atoi(e) == 0) ? 0 : 1; }
+    if (on < 0) { const char* e = getenv("HP_CUTSCENE_STRETCH"); on = (e && *e && std::atoi(e) == 1) ? 1 : 0; } // stretch-off-v1: opt-in debug only, v2 late onset/flap rejected
     if (!on || m_swapImage == nullptr)
       return false;
     const auto& info = m_swapImage->info();
@@ -1983,7 +1993,7 @@ replace("src/d3d11/d3d11_swapchain.cpp",
       m_hpCutFence = new sync::Fence();
       if (!m_hpCutLogged) {
         m_hpCutLogged = true;
-        Logger::warn(str::format("cutscene-stretch-v2 armed ", m_hpCutW, "x", m_hpCutH,
+        Logger::warn(str::format("cutscene-stretch-v2 stretch-off-v1-opt-in armed ", m_hpCutW, "x", m_hpCutH,
           " (12 scanlines every 2 presents, latch on proven bars, off only on sustained bars-gone)"));
       }
     }
@@ -2023,6 +2033,46 @@ replace("src/d3d11/d3d11_swapchain.cpp",
         "        HpCutSample();\n\n"
         "      m_blitter->presentImage(m_context.ptr(),\n"
         "        m_imageViews.at(imageIndex), VkRect2D(),\n"
+        "        m_swapImageView, HpCutSrcRect());\n")
+
+
+
+# ---- upscale-v1: 1:1 top-left present rect ---------------------------
+# Same architecture as the 3.2.1 patch in tools/build_dxvk_android.sh:
+# panel-sized surface/swapchain, internal game, DXVK blits the back
+# buffer 1:1 into the top-left desc rect (empty dst rect would mean the
+# full panel image, i.e. a bilinear stretch) and publishes the actual
+# desc as ROTTR_UPSCALE_SRC for the presenter hook. Off passes the stock
+# empty rect, byte-identical. Cutscene stretch is opt-in debug only and
+# its source crop composes with this destination rect unchanged.
+replace("src/d3d11/d3d11_swapchain.cpp",
+        '#include "d3d11_swapchain.h"\n',
+        '#include "d3d11_swapchain.h"\n\n#include <cstdio>\n#include <cstdlib>\n#include <cstring>\n')
+replace("src/d3d11/d3d11_swapchain.cpp",
+        "  bool D3D11SwapChain::HpCutEnabled() {\n",
+        r"""  static VkRect2D HpUpscaleDstRect(uint32_t w, uint32_t h) {
+    const char* up = std::getenv("ROTTR_UPSCALE");
+    if (!up || (std::strcmp(up, "sgsr1") && std::strcmp(up, "fsr1")))
+      return VkRect2D();  // stock: full swapchain image
+    static uint32_t lastW = 0, lastH = 0;
+    if (w != lastW || h != lastH) {
+      lastW = w; lastH = h;
+      char buf[32];
+      std::snprintf(buf, sizeof(buf), "%ux%u", w, h);
+      setenv("ROTTR_UPSCALE_SRC", buf, 1);
+      Logger::warn(str::format("upscale-v1 dxvk19 1:1 top-left src=", w, "x", h, " mode=", up));
+    }
+    VkRect2D rect = VkRect2D();
+    rect.extent = { w, h };
+    return rect;
+  }
+
+  bool D3D11SwapChain::HpCutEnabled() {
+""")
+replace("src/d3d11/d3d11_swapchain.cpp",
+        "        m_imageViews.at(imageIndex), VkRect2D(),\n"
+        "        m_swapImageView, HpCutSrcRect());\n",
+        "        m_imageViews.at(imageIndex), HpUpscaleDstRect(m_desc.Width, m_desc.Height),\n"
         "        m_swapImageView, HpCutSrcRect());\n")
 
 

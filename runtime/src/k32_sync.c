@@ -481,7 +481,9 @@ static cs_lock_t *cs_lock_of(uint64_t cs)
     pthread_mutex_unlock(&g_cs_init_mu);
     return m;
 }
-static inline void cs_enter(cs_lock_t *m, uint64_t me)
+/* cs/rsp are the guest CRITICAL_SECTION and guest rsp, for inflight-v1:
+ * recorded only if this enter actually blocks on the futex (below). */
+static inline void cs_enter(cs_lock_t *m, uint64_t me, uint64_t cs, uint64_t rsp)
 {
     if (__builtin_expect(atomic_load_explicit(&m->owner, memory_order_relaxed) == me, 0)) {
         m->rec++;
@@ -509,10 +511,23 @@ static inline void cs_enter(cs_lock_t *m, uint64_t me)
 #endif
     }
     uint32_t prev = atomic_exchange_explicit(&m->state, 2, memory_order_acquire);
+    /* inflight-v1: ONLY the contended futex path records (the uncontended
+     * and spin paths above pay nothing, and a brief contention that the
+     * exchange already won records nothing either). The fast HLE
+     * EnterCriticalSection sets no registry slot, so a thread deadlocked
+     * here used to dump as unnamed; now the dump names the section, its
+     * owner and the guest stack at the wait. Cleared (previous record
+     * restored) the moment the lock is acquired. */
+    w64_inflight_t *inf = NULL; uint64_t sv_cs = 0, sv_rsp = 0;
+    if (prev != 0 && (inf = w64_inflight) != NULL) {
+        sv_cs = inf->cs; sv_rsp = inf->rsp;
+        inf->rsp = rsp; inf->cs = cs; inf->seq++;
+    }
     while (prev != 0) {
         syscall(SYS_futex, (uint32_t *)&m->state, FUTEX_WAIT_PRIVATE, 2, NULL, NULL, 0);
         prev = atomic_exchange_explicit(&m->state, 2, memory_order_acquire);
     }
+    if (inf) { inf->cs = sv_cs; inf->rsp = sv_rsp; }
     atomic_store_explicit(&m->owner, me, memory_order_relaxed);
     m->rec = 1;
 }
@@ -548,11 +563,27 @@ static void InitializeCriticalSectionEx_(CPU *c) { memset(AP(0), 0, 40); cs_lock
 /* cpu-perf-v2: same bodies, exported so core.c's zero-copy fast HLE path
  * (SeCpu registers directly, no 768-byte CPU/XMM sync) shares one
  * implementation with the generic dispatch handlers below. */
-void w64_cs_enter_guest(uint64_t cs)
+/* inflight-v1, watchdog side: read a contended section in place. Never
+ * cs_lock_of() -- that takes g_cs_init_mu and allocates, and a stalled
+ * thread could be holding the mutex; a section with no lock word yet
+ * (or a deleted one) prints zeroed fields instead of being created. */
+void w64_cs_describe(uint64_t cs, char *out, size_t cap)
+{
+    uint64_t owner = 0; uint32_t state = 0, rec = 0;
+    cs_lock_t *m = cs ? (cs_lock_t *)(uintptr_t)__atomic_load_n((uint64_t *)(uintptr_t)cs, __ATOMIC_ACQUIRE) : NULL;
+    if (m && (uint64_t)(uintptr_t)m != ~0ull) {
+        state = atomic_load_explicit(&m->state, memory_order_relaxed);
+        owner = atomic_load_explicit(&m->owner, memory_order_relaxed);
+        rec = *(volatile uint32_t *)&m->rec;
+    }
+    snprintf(out, cap, "CS-wait cs=%#llx owner=%#llx state=%u rec=%u",
+             (unsigned long long)cs, (unsigned long long)owner, state, rec);
+}
+void w64_cs_enter_guest(uint64_t cs, uint64_t rsp)
 {
     uint64_t me = w64_thread_id();
     cs_lock_t *m = cs_lock_of(cs);
-    cs_enter(m, me);
+    cs_enter(m, me, cs, rsp);
     wr32(cs + 0xC, m->rec);
     wr64(cs + 0x10, me);
 }
@@ -573,7 +604,7 @@ void w64_cs_leave_guest(uint64_t cs)
     if (r <= 1) wr64(cs + 0x10, 0);
     cs_leave(m);
 }
-static void EnterCriticalSection_(CPU *c) { w64_cs_enter_guest(A(0)); RETV(); }
+static void EnterCriticalSection_(CPU *c) { w64_cs_enter_guest(A(0), c->rsp); RETV(); }
 static void TryEnterCriticalSection_(CPU *c) { RET(w64_cs_tryenter_guest(A(0))); }
 static void LeaveCriticalSection_(CPU *c) { w64_cs_leave_guest(A(0)); RETV(); }
 static void DeleteCriticalSection_(CPU *c)
@@ -831,7 +862,7 @@ static void SleepConditionVariableCS_(CPU *c)
     int to = 0;
     while (cv->seq == seq && !to) to = timed_wait_until(&cv->cv, &cv->m, deadline) == ETIMEDOUT;
     pthread_mutex_unlock(&cv->m);
-    cs_enter(m, me);
+    cs_enter(m, me, cs, c->rsp);   /* inflight-v1: CV re-enter can block too */
     m->rec = rec;
     wr32(cs + 0xC, rec); wr64(cs + 0x10, me);
     if (to) { w64_set_last_error(1460 /* ERROR_TIMEOUT */); RET(0); }
@@ -1536,9 +1567,9 @@ static const char *wobj_kind_name(int k)
 { return k == H_EVENT ? "event" : k == H_SEM ? "sem" : k == H_MUTEX ? "mutex" : k == H_THREAD ? "thread" : "?"; }
 static void wobj_diag_line(const char *tag, uint64_t h, wobj_t *o, uint64_t now)
 {
-    if (!o) { w64_log_error("[sync] %s h=%#llx (unresolved)", tag, (unsigned long long)h); return; }
+    if (!o) { w64_log_always("[sync] %s h=%#llx (unresolved)", tag, (unsigned long long)h); return; }
     uint64_t ln = atomic_load_explicit(&o->last_op_ns, memory_order_relaxed);
-    w64_log_error("[sync] %s h=%#llx id=%llu %s count=%d max=%d signaled=%d manual=%d waiters=%u multi=%u "
+    w64_log_always("[sync] %s h=%#llx id=%llu %s count=%d max=%d signaled=%d manual=%d waiters=%u multi=%u "
         "owner=%#llx rec=%d exited=%d created=%#llx/tid%#llx lastop=%u add=%d from=%#llx tid=%#llx %llums-ago ops=%llu",
         tag, (unsigned long long)h, (unsigned long long)o->diag_id, wobj_kind_name(o->kind),
         atomic_load_explicit(&o->count, memory_order_relaxed), o->max,
@@ -1559,11 +1590,11 @@ void w64_sync_dump(void)
     uint64_t now = w64_now_ns();
     int locked = pthread_mutex_trylock(&g_multi_mu) != 0;
     if (!locked) pthread_mutex_unlock(&g_multi_mu);
-    w64_log_error("[sync] hang-v2 multi_mu=%s (lastop 1=ReleaseSem 2=Set 3=Reset 4=Pulse)", locked ? "LOCKED" : "free");
+    w64_log_always("[sync] hang-v2 multi_mu=%s (lastop 1=ReleaseSem 2=Set 3=Reset 4=Pulse)", locked ? "LOCKED" : "free");
     for (int i = 0; i < 256; i++) {
         wait_diag_t *d = &g_wait_diag[i];
         if (!atomic_load_explicit(&d->active, memory_order_acquire)) continue;
-        w64_log_error("[sync] wait tid=%#llx caller=%#llx n=%d all=%d ms=%s%u age=%llus",
+        w64_log_always("[sync] wait tid=%#llx caller=%#llx n=%d all=%d ms=%s%u age=%llus",
             (unsigned long long)d->tid, (unsigned long long)d->caller, d->n, d->all,
             d->ms == INFINITE_ ? "INFINITE/" : "", d->ms,
             (unsigned long long)((now - d->start_ns) / 1000000000ull));
