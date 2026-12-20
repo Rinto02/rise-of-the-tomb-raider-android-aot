@@ -945,7 +945,8 @@ void w64_io_stats(unsigned long long *reads, unsigned long long *read_mb, unsign
  * prepare.py patches (0 OMSet enter, 1 OMSet after flush, 2 OMSetUAV enter,
  * 3 OMSetUAV after flush, 4 CS flushCommandList submit, 5 HpFlushImplicit,
  * 6 UpdateSubresource enter, 7 after its FlushImplicit, 9/10 same for
- * UpdateSubresource1). CI62 (660+650): OMSet balanced 284/284, render
+ * UpdateSubresource1, 8/11 Present enter/exit -- a6xx-waitlog-v1).
+ * CI62 (660+650): OMSet balanced 284/284, render
  * thread blocked in UpdateSubresource; enter==after-flush+1 means blocked
  * in the flush, equal means blocked in the base update. Freeze dump only;
  * relaxed atomics, no gameplay logging. */
@@ -963,7 +964,7 @@ static void dump_host_threads(void)
     struct dirent *de; int n = 0;
     while ((de = readdir(d)) && n < 96) {
         if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
-        char path[128], comm[64] = "?", state = '?', wchan[64] = "?";
+        char path[128], comm[64] = "?", state = '?', wchan[64] = "?", syscall_[128] = "?";
         snprintf(path, sizeof path, "/proc/self/task/%s/comm", de->d_name);
         FILE *f = fopen(path, "r");
         if (f) { if (fgets(comm, sizeof comm, f)) comm[strcspn(comm, "\n")] = 0; fclose(f); }
@@ -973,7 +974,16 @@ static void dump_host_threads(void)
         snprintf(path, sizeof path, "/proc/self/task/%s/wchan", de->d_name);
         f = fopen(path, "r");
         if (f) { if (fgets(wchan, sizeof wchan, f)) wchan[strcspn(wchan, "\n")] = 0; fclose(f); }
-        w64_log_always("[freeze] host tid %s %s state=%c wchan=%s", de->d_name, comm, state, wchan);
+        /* a6xx-waitlog-v1 (issue #1): wchan is 0 on many Android kernels,
+         * which left the CI66 host threads unnamed. /proc/self/task/<tid>/
+         * syscall is readable for our own threads and names the actual
+         * wait: 98=futex (addr in arg0), 29=ioctl (fd arg0, KGSL request
+         * arg1 -- a GPU fence/reset wait), 115=clock_nanosleep, etc.
+         * "running" for a thread on-CPU. Dump-only, no gameplay cost. */
+        snprintf(path, sizeof path, "/proc/self/task/%s/syscall", de->d_name);
+        f = fopen(path, "r");
+        if (f) { if (fgets(syscall_, sizeof syscall_, f)) syscall_[strcspn(syscall_, "\n")] = 0; fclose(f); }
+        w64_log_always("[freeze] host tid %s %s state=%c wchan=%s syscall=%s", de->d_name, comm, state, wchan, syscall_);
         n++;
     }
     closedir(d);
@@ -1040,6 +1050,26 @@ static void dump_threads(const char *why, unsigned long presents, uint64_t stall
         g_hp_dxvk_stage[4], g_hp_dxvk_stage[5]);
     w64_log_always("[freeze] dxvk-stage-v2 upd=%llu/%llu upd1=%llu/%llu",
         g_hp_dxvk_stage[6], g_hp_dxvk_stage[7], g_hp_dxvk_stage[9], g_hp_dxvk_stage[10]);
+    /* a6xx-waitlog-v1: present-enter>present-exit means a thread is blocked
+     * INSIDE Present (DXVK acquire/submit/frame-latency fence wait); equal
+     * means Present returned and the wait is elsewhere (guest sync dump
+     * below / a host thread's syscall above). KGSL nodes are best-effort:
+     * "?" when the node is absent/unreadable (non-Adreno, SELinux), never
+     * a failure. busy>0 with presents frozen = GPU still working/resetting;
+     * busy=0 = GPU idle, the wait is a lost wake/fence, not GPU load. */
+    w64_log_always("[freeze] dxvk-stage-v3 present-enter=%llu present-exit=%llu",
+        g_hp_dxvk_stage[8], g_hp_dxvk_stage[11]);
+    { static const char *kgsl_paths[3] = {
+          "/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage",
+          "/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq",
+          "/sys/class/kgsl/kgsl-3d0/gpu_model" };
+      char kv[3][64];
+      for (int i = 0; i < 3; i++) {
+          snprintf(kv[i], sizeof kv[i], "?");
+          FILE *kf = fopen(kgsl_paths[i], "r");
+          if (kf) { if (fgets(kv[i], sizeof kv[i], kf)) kv[i][strcspn(kv[i], "\n")] = 0; fclose(kf); }
+      }
+      w64_log_always("[freeze] a6xx-waitlog-v1 kgsl busy=%s cur-freq=%s gpu-model=%s", kv[0], kv[1], kv[2]); }
     dump_host_threads();
     w64_sync_dump();
 }

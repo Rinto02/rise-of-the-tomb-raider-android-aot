@@ -787,6 +787,16 @@ static void a6xx_conservative_profile(void)
      * only; device-reset-v1 capture names the reason if it still resets. */
     setenv("DXVK_ASYNC", "0", 1);
     w64_log_always("[gfx-proof] a6xx-conservative-v4 robust=on tbdr=0 rp-opt=0 implicit-flush=0 full-no-iflush=1 eds=0 async=0 gpu=%s", gpu);
+    /* a6xx-waitlog-v1 (issues #1/#17, DIAGNOSTIC logging only): one armed
+     * line with the exact driver identity, before any DXVK device exists,
+     * so even a pre-Present exit (#17: 642L exits ~2 s after AOT) proves
+     * which driver was actually loaded. Present enter/exit timing is in
+     * gfx/hp_d3d11.cpp; wait reasons in the core.c freeze dump. */
+    w64_log_always("[waitlog] a6xx-waitlog-v1 armed gpu=%s driver=%s driver-mode=%s driver-name=%s",
+                   gpu,
+                   rottrGetVulkanDriverSummary() ? rottrGetVulkanDriverSummary() : "?",
+                   getenv("ROTTR_VK_DRIVER") ? getenv("ROTTR_VK_DRIVER") : "?",
+                   getenv("ROTTR_VK_DRIVER_NAME") ? getenv("ROTTR_VK_DRIVER_NAME") : "-");
 }
 #endif
 
