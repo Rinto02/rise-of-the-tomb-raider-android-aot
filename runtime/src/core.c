@@ -619,6 +619,17 @@ static inline void hle_count(uint64_t i)
  * active SeCpu (w64_jit_sync_fault), and t_cur_slot below names the
  * import. r: 0=rax 1=rcx 2=rdx 4=rsp 8=r8. */
 uint64_t w64_qpc(void);                       /* k32_sync.c */
+/* g925-diag-v2 (issue #11): the crash is AFTER first Present, where the
+ * old pre-Present-only snapshot was already stale and fast memcpy/memset
+ * bypassed dispatch entirely. Track copy/alloc snapshots through the
+ * first 120 Presents (snapshot = TLS stores only, bounded log lines),
+ * including the fast-HLE memcpy/memset path below. */
+static int g925_diag_window(void)
+{
+    return !hp_present_count || hp_present_count() <= 120;
+}
+static int g925_fast_op_begin(uint8_t fast_id, const uint64_t *r);
+static void g925_fast_op_end(int tracked, uint64_t ret);
 void w64_cs_enter_guest(uint64_t cs, uint64_t rsp);   /* rsp: inflight-v1, contended waits only */
 void w64_cs_leave_guest(uint64_t cs);
 int w64_cs_tryenter_guest(uint64_t cs);
@@ -635,6 +646,12 @@ int w64_hle_call_fast_r(uint64_t *r, uint8_t (*xmm)[16], uint64_t target)
     hle_count(i);                     /* [hle-top] still sees fast calls */
     hle_fast_count();
     t_cur_slot = i;
+    { int g925_tracked = g925_fast_op_begin(f, r);
+      if (g925_tracked) {
+          int rc = hle_fast_crt(f, r, xmm);   /* pops rsp itself */
+          g925_fast_op_end(g925_tracked, r[0]);
+          return rc;
+      } }
     switch (f) {
     case HF_QPC:     if (r[1]) wr64(r[1], w64_qpc()); r[0] = 1; break;
     case HF_QPF:     if (r[1]) wr64(r[1], 10000000ull); r[0] = 1; break;
@@ -732,7 +749,7 @@ int w64_g925_format_last_op(char *buf, size_t cap)
  * restore on completion (nested host->guest->import calls). */
 static int g925_op_begin(CPU *c, const slot_t *s, g925_op_t *saved)
 {
-    if (!s->g925op || w64_present_started()) return 0;
+    if (!s->g925op || !g925_diag_window()) return 0;
     *saved = t_g925_op;
     memset(&t_g925_op, 0, sizeof t_g925_op);
     t_g925_op.id = s->g925op;
@@ -773,6 +790,46 @@ static void g925_op_end(CPU *c, const g925_op_t *saved)
      * call is still in flight, which a fault inside it must name instead
      * (completed=0). */
     if (saved->id && !saved->completed) t_g925_op = *saved;
+}
+/* g925-diag-v2: snapshot fast-HLE memcpy/memset (post-Present path).
+ * r: 1=rcx(dst) 2=rdx(src/val) 8=r8(size) 4=rsp, [rsp]=guest caller. */
+static int g925_fast_op_begin(uint8_t fast_id, const uint64_t *r)
+{
+    int id = fast_id == HF_MEMCPY ? G925_OP_MEMCPY
+           : fast_id == HF_MEMSET ? G925_OP_MEMSET : G925_OP_NONE;
+    if (!id || !g925_diag_window()) return 0;
+    memset(&t_g925_op, 0, sizeof t_g925_op);
+    t_g925_op.id = (uint8_t)id;
+    t_g925_op.seq = __atomic_add_fetch(&g_g925_op_seq, 1, __ATOMIC_RELAXED);
+    t_g925_op.a[0] = r[1]; t_g925_op.a[1] = r[2]; t_g925_op.a[2] = r[8];
+    t_g925_op.caller = r[4] ? rd64(r[4]) : 0;
+    t_g925_op.tid = t_reg ? t_reg->tid : 0;
+    t_g925_op.size = r[8];
+    t_g925_op.suspicious = (uint8_t)g925_op_suspicious(id, t_g925_op.a, t_g925_op.size);
+    unsigned n = __atomic_add_fetch(&g_g925_op_calls[id], 1, __ATOMIC_RELAXED);
+    int bounded = n <= 8 || n == 100 || n == 1000 || n == 10000 ||
+                  n == 100000 || n == 1000000;
+    if (!bounded && t_g925_op.suspicious &&
+        __atomic_add_fetch(&g_g925_op_suspicious_logged, 1, __ATOMIC_RELAXED) <= 64)
+        bounded = 1;
+    t_g925_op.logged = (uint8_t)bounded;
+    if (bounded) {
+        char buf[384];
+        g925_op_format(&t_g925_op, buf, sizeof buf);
+        w64_log_error("[g925-op] g925-diag-v2 phase=begin %s", buf);
+    }
+    return 1;
+}
+static void g925_fast_op_end(int tracked, uint64_t ret)
+{
+    if (!tracked) return;
+    t_g925_op.completed = 1;
+    t_g925_op.ret = ret;
+    if (t_g925_op.logged) {
+        char buf[384];
+        g925_op_format(&t_g925_op, buf, sizeof buf);
+        w64_log_error("[g925-op] g925-diag-v2 phase=end %s", buf);
+    }
 }
 /* One host-function call with the suspend-park protocol + g925 snapshot. */
 static void dispatch_slot(CPU *c, slot_t *s, uint64_t i)

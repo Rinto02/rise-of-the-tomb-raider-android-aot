@@ -292,6 +292,12 @@ jobs:
           grep -m1 -F '[g925-stage]' /tmp/libmain19.strings
           grep -m1 -F '[g925-op]' /tmp/libmain19.strings
           grep -m1 -F '[g925-stage]' /tmp/dex.strings
+          # g925-diag-v2 (issue #11): post-Present op snapshot + crash
+          # maps/regs/platform dump in both game libraries.
+          grep -m1 -F '[g925-diag-v2] presents=%lu pagesize=%ld' /tmp/libmain.strings
+          grep -m1 -F '[g925-diag-v2] presents=%lu pagesize=%ld' /tmp/libmain19.strings
+          grep -m1 -F '[g925-op] g925-diag-v2 phase=begin' /tmp/libmain.strings
+          grep -m1 -F '[g925-op] g925-diag-v2 phase=begin' /tmp/libmain19.strings
           # winfg-proof-v1 (S24 Ultra System): sparse gate/ACTIVE proof +
           # R32F luma-nearest fallback in BOTH game libraries.
           for s in /tmp/libmain.strings /tmp/libmain19.strings; do

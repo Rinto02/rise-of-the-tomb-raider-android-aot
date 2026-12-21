@@ -19,6 +19,7 @@
 #include <stdatomic.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/auxv.h>
 #include <time.h>
 #include <sched.h>
 #include <stdio.h>
@@ -93,6 +94,39 @@ static void crash_marker_write(int sig)
     close(fd);
 }
 
+/* g925-diag-v2 (issue #11): name what the fault address actually is.
+ * si_code=2 (SEGV_ACCERR) only says "mapped, wrong permissions"; the
+ * containing /proc/self/maps line (or the gap it sits in) separates a
+ * guard page, a read-only file mapping, an RX code slab and a GPU
+ * buffer. Best-effort like the rest of on_fault past the marker write. */
+static void g925_maps_dump(const char *what, uintptr_t addr)
+{
+    FILE *f = fopen("/proc/self/maps", "r");
+    if (!f) { w64_log("[g925-diag-v2] maps %s=%#zx unavailable", what, addr); return; }
+    char line[512], prev[512] = "";
+    int found = 0;
+    while (fgets(line, sizeof line, f)) {
+        unsigned long long lo = 0, hi = 0;
+        if (sscanf(line, "%llx-%llx", &lo, &hi) != 2) continue;
+        if (addr >= (uintptr_t)lo && addr < (uintptr_t)hi) {
+            line[strcspn(line, "\n")] = 0;
+            w64_log("[g925-diag-v2] maps %s=%#zx inside: %s", what, addr, line);
+            found = 1;
+            break;
+        }
+        if ((uintptr_t)lo > addr) {
+            prev[strcspn(prev, "\n")] = 0;
+            line[strcspn(line, "\n")] = 0;
+            w64_log("[g925-diag-v2] maps %s=%#zx in-gap prev: %s", what, addr, prev[0] ? prev : "(none)");
+            w64_log("[g925-diag-v2] maps %s=%#zx in-gap next: %s", what, addr, line);
+            found = 1;
+            break;
+        }
+        snprintf(prev, sizeof prev, "%s", line);
+    }
+    if (!found) w64_log("[g925-diag-v2] maps %s=%#zx past-last-mapping", what, addr);
+    fclose(f);
+}
 static void on_fault(int sig, siginfo_t *si, void *uc)
 {
     crash_marker_write(sig);   /* async-safe part first, whatever happens below */
@@ -130,6 +164,30 @@ static void on_fault(int sig, siginfo_t *si, void *uc)
               w64_g925_last_stage(), w64_g925_stage_seq(),
               sig, si ? si->si_code : 0, si ? si->si_addr : NULL, hpc, hsym, hobj, lr, sp,
               (unsigned long long)gva, goff, w64_current_hostfn(), op); }
+    { /* g925-diag-v2 platform + fault-context dump */
+      long ps = sysconf(_SC_PAGESIZE);
+      unsigned long hwcap = getauxval(AT_HWCAP), hwcap2 = getauxval(AT_HWCAP2);
+      w64_log("[g925-diag-v2] presents=%lu pagesize=%ld hwcap=%#lx hwcap2=%#lx",
+              hp_present_count(), ps, hwcap, hwcap2);
+      if (si && si->si_addr) g925_maps_dump("addr", (uintptr_t)si->si_addr);
+      if (hpc) g925_maps_dump("host_pc", (uintptr_t)hpc);
+#if defined(__aarch64__)
+      if (uc) {
+          const mcontext_t *mc = &((ucontext_t *)uc)->uc_mcontext;
+          for (int i = 0; i < 31; i += 4)
+              w64_log("[g925-diag-v2] x%d=%#llx x%d=%#llx x%d=%#llx x%d=%#llx",
+                      i, (unsigned long long)mc->regs[i],
+                      i + 1 < 31 ? i + 1 : i, (unsigned long long)mc->regs[i + 1 < 31 ? i + 1 : i],
+                      i + 2 < 31 ? i + 2 : i, (unsigned long long)mc->regs[i + 2 < 31 ? i + 2 : i],
+                      i + 3 < 31 ? i + 3 : i, (unsigned long long)mc->regs[i + 3 < 31 ? i + 3 : i]);
+          if (hpc) {
+              const uint32_t *ip = (const uint32_t *)((uintptr_t)hpc & ~(uintptr_t)3);
+              w64_log("[g925-diag-v2] host-insn pc-16..pc+16: %08x %08x %08x %08x [%08x] %08x %08x %08x %08x",
+                      ip[-4], ip[-3], ip[-2], ip[-1], ip[0], ip[1], ip[2], ip[3], ip[4]);
+          }
+      }
+#endif
+    }
 #ifdef W64_LAZY_JIT
     { void w64_jit_sync_fault(CPU *c); if (w64_teb) w64_jit_sync_fault(w64_cpu()); }
 #endif
