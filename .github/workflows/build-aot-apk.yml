@@ -31,6 +31,10 @@ jobs:
           javac -d /tmp/rrt android/app/src/main/java/com/rottr/android/RenderRes.java tests/TestRenderRes.java
           java -cp /tmp/rrt com.rottr.android.TestRenderRes
           python3 tests/check_upscale_spirv.py
+          python3 tools/check_save_transfer.py
+          rm -rf /tmp/stt
+          javac -d /tmp/stt android/app/src/main/java/com/rottr/android/SaveTransfer.java tests/SaveTransferTest.java
+          java -cp /tmp/stt com.rottr.android.SaveTransferTest
       # ---- Builder image from GHCR (built once, reused) ----
       - name: Log in to GHCR
         uses: docker/login-action@v3

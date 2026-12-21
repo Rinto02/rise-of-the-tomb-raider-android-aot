@@ -56,7 +56,8 @@ import java.util.Locale;
  * (Auto / Bundled Turnip / System / Custom .zip/.so), saves, presets, and launches the game.
  */
 public class Launcher extends Activity {
-    private static final int PICK_FOLDER = 1, PICK_PACK = 2, PICK_DRIVER = 3, EXPORT_LOG = 4;
+    private static final int PICK_FOLDER = 1, PICK_PACK = 2, PICK_DRIVER = 3, EXPORT_LOG = 4,
+            EXPORT_SAVES = 5, IMPORT_SAVES = 6;
     static final String PREFS = "rottrrecomp";
     static final boolean LOG = "1".equals(System.getenv("W64_LOG")); // loggers-off-v1
     static final String PREF_RES = "res_mode";     // RenderRes modes; saved 900/1080 migrate
@@ -123,7 +124,7 @@ public class Launcher extends Activity {
     private View padEditorRoot;
     private int confirmKeyDown, stickDir, lastNavDir;
     private long lastNavTime;
-    private IceRow presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, cameraStickBtn, swipeSensBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn, exportSavesBtn;
+    private IceRow presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, cameraStickBtn, swipeSensBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn, exportSavesBtn, exportSavesZipBtn, importSavesBtn;
     private IceRow gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn;
     private InputManager inputManager;
     private final InputManager.InputDeviceListener gamepadListener = new InputManager.InputDeviceListener() {
@@ -680,7 +681,7 @@ public class Launcher extends Activity {
         sb.append("Touch: native-touch-v2 always-on=1 ice-hud=1 ice-popup=1 ice-tap=1 states=nav,game,weapon,aim prompt-badges=1 touch-gamepad-hide-v1 external-pad-hides-touch=1 uinput-xiaomi-kept=1 skip-v2 movie-only=1 corner-hold-back=1 stretch=off-deliberate\n");
         sb.append("TouchEditor: ").append(PadView.touchEditorDiagnostic(p)).append('\n');
         sb.append("GameDir: ").append(gameDir(this).getAbsolutePath()).append('\n');
-        sb.append("Saves: saves=private-v1 ").append(saveDir(this).getAbsolutePath()).append('\n');
+        sb.append("Saves: saves=private-v1 save-transfer-v1 ").append(saveDir(this).getAbsolutePath()).append('\n');
         String mig = readSmallFile(new File(getFilesDir(), ".saves_private_v1_report"));
         sb.append("SaveMigration: ").append(mig.isEmpty() ? "(not run yet)" : mig).append('\n');
         sb.append("=================================================\n");
@@ -888,6 +889,63 @@ public class Launcher extends Activity {
             getContentResolver().update(uri, done, null, null);
             count[0]++;
         }
+    }
+
+    // ---- save-transfer-v1 (issue #19): launcher-only save ZIP
+    // export/import via SAF, mirroring Shadow. Saves stay private by
+    // default; export is explicit user action, import validates every
+    // entry and backs up current saves before overwriting. The older
+    // Export Saves to Download folder export above is kept as-is.
+    private void exportSavesZip() {
+        String ts = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new java.util.Date());
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("application/zip");
+        i.putExtra(Intent.EXTRA_TITLE, "rottr-saves-" + ts + ".zip");
+        try {
+            startActivityForResult(i, EXPORT_SAVES);
+        } catch (Exception e) {
+            showStatus(getString(R.string.status_save_export_failed, String.valueOf(e.getMessage())));
+        }
+    }
+
+    private void pickSaveImport() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("application/zip");
+        try {
+            startActivityForResult(i, IMPORT_SAVES);
+        } catch (Exception e) {
+            showStatus(getString(R.string.status_save_import_failed, String.valueOf(e.getMessage())));
+        }
+    }
+
+    private void confirmSaveImport(Uri uri) {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.save_import_confirm_title)
+                .setMessage(R.string.save_import_confirm_body)
+                .setPositiveButton(R.string.save_import_confirm_yes, (d, w) -> importSaves(uri))
+                .setNegativeButton(R.string.btn_cancel, null)
+                .show();
+    }
+
+    private void importSaves(Uri uri) {
+        new Thread(() -> {
+            try {
+                migrateSavesToPrivate(this);
+                SaveTransfer.Result r;
+                try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
+                    if (in == null) throw new java.io.IOException("openInputStream returned null");
+                    r = SaveTransfer.importSaves(saveDir(this),
+                            new File(getFilesDir(), "save_import_staging"), getFilesDir(), in);
+                }
+                String backup = r.backupDir != null ? r.backupDir.getName() : "-";
+                ui.post(() -> showStatus(getString(R.string.status_save_imported, r.files, backup)));
+            } catch (Exception e) {
+                ui.post(() -> showStatus(getString(R.string.status_save_import_failed,
+                        String.valueOf(e.getMessage()))));
+            }
+        }, "save-import").start();
     }
 
     // ---- ice-launcher-v2: the approved concepts themselves ----
@@ -1966,6 +2024,8 @@ public class Launcher extends Activity {
         copyLogBtn = featureButton(R.string.btn_copy_log, v -> copyRuntimeLog());
         exportLogBtn = featureButton(R.string.btn_export_log, v -> exportRuntimeLog());
         exportSavesBtn = featureButton(R.string.btn_export_saves, v -> exportSaves());
+        exportSavesZipBtn = featureButton(R.string.btn_export_saves_zip, v -> exportSavesZip());
+        importSavesBtn = featureButton(R.string.btn_import_saves, v -> pickSaveImport());
 
         setupRow(presetBtn, "ic_gear", "lbl_preset", R.string.label_preset, MODE_CHEV);
         setupRow(resBtn, "ic_monitor", "lbl_resolution", R.string.label_resolution, MODE_CHEV);
@@ -1999,6 +2059,8 @@ public class Launcher extends Activity {
         setupRow(copyLogBtn, "ic_archive", "lbl_copylog", 0, MODE_NONE);
         setupRow(exportLogBtn, "ic_download", "lbl_exportlog", 0, MODE_NONE);
         setupRow(exportSavesBtn, "ic_download", null, 0, MODE_NONE);
+        setupRow(exportSavesZipBtn, "ic_archive", null, 0, MODE_NONE);
+        setupRow(importSavesBtn, "ic_folder", null, 0, MODE_NONE);
 
         locationView = new TextView(this);
         locationView.setTextColor(CREAM);
@@ -2058,6 +2120,8 @@ public class Launcher extends Activity {
         if (clearJitBtn != null) addFeature(pageOptions, clearJitBtn, 100, 10);
         addFeature(pageOptions, exportLogBtn, 100, 10);
         addFeature(pageOptions, exportSavesBtn, 100, 10);
+        addFeature(pageOptions, exportSavesZipBtn, 100, 10);
+        addFeature(pageOptions, importSavesBtn, 100, 10);
         addFeature(pageOptions, copyLogBtn, 100, 10);
         if (fontLauncher == null && enSprites && ice("lbl_about") != null) {
             ImageView aboutHdr = new ImageView(this);
@@ -2132,6 +2196,8 @@ public class Launcher extends Activity {
         if (clearJitBtn != null) optionRows.add(clearJitBtn);
         optionRows.add(exportLogBtn);
         optionRows.add(exportSavesBtn);
+        optionRows.add(exportSavesZipBtn);
+        optionRows.add(importSavesBtn);
         optionRows.add(copyLogBtn);
         optionRows.add(repoBtn);
         pageButtons.add(optionRows);
@@ -2588,6 +2654,33 @@ public class Launcher extends Activity {
 
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == EXPORT_SAVES && res == RESULT_OK && data != null && data.getData() != null) {
+            Uri uri = data.getData();
+            new Thread(() -> {
+                try {
+                    migrateSavesToPrivate(this);
+                    SaveTransfer.Result r;
+                    try (java.io.OutputStream os = getContentResolver().openOutputStream(uri, "wt")) {
+                        if (os == null) throw new java.io.IOException("openOutputStream returned null");
+                        r = SaveTransfer.exportSaves(saveDir(this), os);
+                    }
+                    if (r.files == 0) {
+                        ui.post(() -> showStatus(R.string.status_no_saves));
+                    } else {
+                        int kb = (int) Math.max(1, (r.bytes + 1023) / 1024);
+                        ui.post(() -> showStatus(getString(R.string.status_save_exported_zip, r.files, kb)));
+                    }
+                } catch (Exception e) {
+                    ui.post(() -> showStatus(getString(R.string.status_save_export_failed,
+                            String.valueOf(e.getMessage()))));
+                }
+            }, "save-export").start();
+            return;
+        }
+        if (req == IMPORT_SAVES && res == RESULT_OK && data != null && data.getData() != null) {
+            confirmSaveImport(data.getData());
+            return;
+        }
         if (req == EXPORT_LOG && res == RESULT_OK && data != null && data.getData() != null) {
             Uri uri = data.getData();
             new Thread(() -> {

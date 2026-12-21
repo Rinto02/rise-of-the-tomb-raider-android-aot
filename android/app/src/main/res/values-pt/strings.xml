@@ -13,6 +13,15 @@
     <string name="btn_copy_log">Copiar Log de Execução</string>
     <string name="btn_export_log">Exportar Log para Download</string>
     <string name="btn_export_saves">Exportar Saves para Download</string>
+    <string name="btn_export_saves_zip">Exportar Saves (ZIP)</string>
+    <string name="btn_import_saves">Importar Saves (ZIP)</string>
+    <string name="save_import_confirm_title">Importar saves?</string>
+    <string name="save_import_confirm_body">Arquivos de save correspondentes serão substituídos. Seus saves atuais são salvos em backup dentro do app antes. Apenas arquivos .dat de perfil/save no ZIP são aceitos.</string>
+    <string name="save_import_confirm_yes">Importar</string>
+    <string name="status_save_exported_zip">Saves exportados: %1$d arquivos (%2$d KB).</string>
+    <string name="status_save_export_failed">Falha ao exportar saves: %1$s</string>
+    <string name="status_save_imported">Saves importados: %1$d arquivos. Saves anteriores em backup como %2$s.</string>
+    <string name="status_save_import_failed">Falha ao importar saves: %1$s</string>
     <string name="setting_preset">Preset: %1$s</string>
     <string name="preset_low">Baixo</string>
     <string name="preset_balanced">Equilibrado</string>

@@ -13,6 +13,15 @@
     <string name="btn_copy_log">Copy Runtime Log</string>
     <string name="btn_export_log">Export Log to Download</string>
     <string name="btn_export_saves">Export Saves to Download</string>
+    <string name="btn_export_saves_zip">Export Saves (ZIP)</string>
+    <string name="btn_import_saves">Import Saves (ZIP)</string>
+    <string name="save_import_confirm_title">Import saves?</string>
+    <string name="save_import_confirm_body">Matching save files will be overwritten. Your current saves are backed up inside the app first. Only profile/save .dat files in the ZIP are accepted.</string>
+    <string name="save_import_confirm_yes">Import</string>
+    <string name="status_save_exported_zip">Saves exported: %1$d files (%2$d KB).</string>
+    <string name="status_save_export_failed">Save export failed: %1$s</string>
+    <string name="status_save_imported">Saves imported: %1$d files. Previous saves backed up as %2$s.</string>
+    <string name="status_save_import_failed">Save import failed: %1$s</string>
     <string name="setting_preset">Preset: %1$s</string>
     <string name="preset_low">Low</string>
     <string name="preset_balanced">Balanced</string>
