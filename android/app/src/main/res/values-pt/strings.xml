@@ -23,6 +23,7 @@
     <string name="status_save_imported">Saves importados: %1$d arquivos. Saves anteriores em backup como %2$s.</string>
     <string name="status_save_import_failed">Falha ao importar saves: %1$s</string>
     <string name="setting_preset">Preset: %1$s</string>
+    <string name="setting_lowram">RAM ultrabaixa (experimental): %1$s</string>
     <string name="preset_low">Baixo</string>
     <string name="preset_balanced">Equilibrado</string>
     <string name="preset_high">Alto</string>
@@ -171,6 +172,7 @@
     <string name="sec_driver_cache">Driver e Cache</string>
     <string name="preview_caption">Prévia do layout touch: analógico de movimento, botão de arma, analógico de câmera e arco de ações</string>
     <string name="label_preset">Preset</string>
+    <string name="label_lowram">RAM ultrabaixa (experimental)</string>
     <string name="label_resolution">Resolução</string>
     <string name="label_aa">Anti-Aliasing</string>
     <string name="label_motion_blur">Desfoque de Movimento</string>

@@ -1,0 +1,49 @@
+package com.rottr.android;
+
+// lowram-v1 (issue #22) decision tests: Auto triggers on 4 GB-class
+// RAM only, never on unknown RAM or a 6 GB phone; On/Off always win.
+//   javac -d /tmp/lrt android/app/src/main/java/com/rottr/android/LowRam.java tests/TestLowRam.java
+//   java -cp /tmp/lrt com.rottr.android.TestLowRam
+public class TestLowRam {
+    static int fails = 0;
+    static void check(boolean c, String what) {
+        if (!c) { System.out.println("FAIL " + what); fails++; }
+    }
+    static void decide(String mode, long ram, boolean eff, String reason) {
+        LowRam.State s = LowRam.decide(mode, ram);
+        check(s.effective == eff && reason.equals(s.reason),
+                mode + " ram=" + ram + " -> effective=" + s.effective
+                        + " reason=" + s.reason + ", want " + eff + "/" + reason);
+    }
+    public static void main(String[] args) {
+        long gib = LowRam.GIB;
+        // Reporter class: 4 GB phone reports ~3.6 GiB totalMem.
+        decide("auto", 36 * gib / 10, true, "ram<=5GiB");
+        decide("auto", 4 * gib, true, "ram<=5GiB");
+        decide("auto", 5 * gib, true, "ram<=5GiB");
+        // 6 GB phone (~5.5 GiB) and bigger: no auto trigger.
+        decide("auto", 55 * gib / 10, false, "auto-none");
+        decide("auto", 12 * gib, false, "auto-none");
+        // Unknown RAM never auto-triggers.
+        decide("auto", 0, false, "auto-unknown-ram");
+        decide("auto", -1, false, "auto-unknown-ram");
+        // Manual modes win at any RAM, including unknown.
+        decide("on", 12 * gib, true, "manual-on");
+        decide("on", 0, true, "manual-on");
+        decide("off", 36 * gib / 10, false, "manual-off");
+        // Junk/absent mode normalizes to auto.
+        decide(null, 36 * gib / 10, true, "ram<=5GiB");
+        decide("junk", 12 * gib, false, "auto-none");
+        check("auto".equals(LowRam.normalizeMode(null)), "null -> auto");
+        check("on".equals(LowRam.normalizeMode("on")), "on kept");
+        // Overlay constants stay the documented experimental caps.
+        check("432".equals(LowRam.RES_MODE), "res mode 432");
+        check(LowRam.FPS_CAP == 30, "fps cap 30");
+        check(LowRam.MAX_DEVICE_MEMORY_MB == 1024, "maxDeviceMemory 1024");
+        check(LowRam.COMPILER_THREADS == 2, "compiler threads 2");
+        check(LowRam.MAX_FRAME_LATENCY == 1, "maxFrameLatency 1");
+        check(LowRam.CHUNK_MB == 16, "chunk 16 MiB");
+        if (fails > 0) { System.out.println(fails + " FAILURES"); System.exit(1); }
+        System.out.println("LowRam OK");
+    }
+}

@@ -23,6 +23,8 @@ import java.util.List;
  *   h720   720 px tall, even width
  *   h900   900 px tall, even width
  *   native the panel itself
+ *   432    768 px wide, height rounded to 16 (lowram-v1 overlay-only:
+ *          never offered in the cycler, never saved; issue #22)
  *
  * Saved 900/1080 (the old 1600/1920-wide modes) migrate to h720/h900.
  * Modes that collapse to the same pixels on a smaller panel are
@@ -37,6 +39,7 @@ final class RenderRes {
     static String normalizeResMode(String mode) {
         if ("900".equals(mode)) return "h720";    // old 1600-wide
         if ("1080".equals(mode)) return "h900";   // old 1920-wide
+        if ("432".equals(mode)) return "432";     // lowram-v1 overlay-only
         for (String m : ALL) if (m.equals(mode)) return m;
         return "720";
     }
@@ -45,10 +48,10 @@ final class RenderRes {
     static int[] renderSize(String mode, int panelW, int panelH) {
         if (panelW < panelH) { int t = panelW; panelW = panelH; panelH = t; }
         mode = normalizeResMode(mode);
-        if ("540".equals(mode) || "720".equals(mode)) {
+        if ("432".equals(mode) || "540".equals(mode) || "720".equals(mode)) {
             // Exact pre-clarity math: fixed width, height to a multiple
             // of 16, panel untouched when it is already narrower.
-            int maxW = "540".equals(mode) ? 960 : 1280;
+            int maxW = "432".equals(mode) ? 768 : "540".equals(mode) ? 960 : 1280;
             if (panelW <= maxW) return new int[]{panelW, panelH};
             int sh = Math.round((float) panelH * maxW / panelW / 16f) * 16;
             return new int[]{maxW, Math.max(16, sh)};
@@ -95,6 +98,10 @@ final class RenderRes {
             int[] ms = renderSize(m, panelW, panelH);
             if (ms[0] == s[0] && ms[1] == s[1]) return m;
         }
-        return modes[modes.length - 1];
+        // No identical offered mode (the lowram-v1 overlay-only 432
+        // below the cycler floor): nearest end, never native by accident.
+        int[] first = renderSize(modes[0], panelW, panelH);
+        return (long) s[0] * s[1] < (long) first[0] * first[1]
+                ? modes[0] : modes[modes.length - 1];
     }
 }
