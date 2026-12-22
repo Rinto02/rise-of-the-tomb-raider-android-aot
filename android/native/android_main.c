@@ -143,9 +143,20 @@ static void g925_maps_dump(const char *what, uintptr_t addr)
  * store (pc+=4, entry left unrelocated) and resumes, at most 64 times.
  * If the entry is dead the game proceeds past first Present (next
  * blocker / menu is then the result); if it is live, the next crash
- * names its consumer. Either outcome plus the dump decides the fix. */
+ * names its consumer. Either outcome plus the dump decides the fix.
+ *
+ * g925-diag-v4 (issue #11, CI #77 device log 2026-12-22): the v3 skip
+ * worked -- fault-skip #1 on the unaligned slow path (STR x1,[x9,x15],
+ * off32=0xc2be6ae7) -- and the loop then faulted on its NEXT entry via
+ * the aligned TSO fast path: STLR x8,[x1] with x1=base+(u32)0xd727df78
+ * and x8=base+(u32)0xf5f92f47, same garbage-entry pattern, addr in a
+ * ---p mapping, presents still 1. So the table holds more than one
+ * garbage entry and both store forms must be skipped to learn whether
+ * the whole table is dead or a later consumer crashes. v4 skips both
+ * exact forms (register relations verified, not just the opcode),
+ * bounded at 512, still experimental, still not a fix. */
 #define G925V3_GUEST_FN 0x14033e5a0ull
-#define G925V3_MAX_SKIPS 64
+#define G925V3_MAX_SKIPS 512
 static int g_g925v3_skips;
 static int g_g925v3_dumped;
 
@@ -238,20 +249,45 @@ static void on_fault(int sig, siginfo_t *si, void *uc)
         size_t goff3 = 0;
         uint64_t gva3 = w64_jit_lookup_host_pc((size_t)(uintptr_t)mc->pc, &goff3);
         const uint32_t *ip = (const uint32_t *)(uintptr_t)mc->pc;
+        /* Two exact forms of the same guest relocation store
+         * *(u64 *)(base + (u32)off) = base + (u32)val, base=x15,
+         * off32=x9, val32=x5: unaligned slow path STR x1,[x9,x15]
+         * (x1 = base + (u32)val) and aligned TSO fast path
+         * STLR x8,[x1] (x1 = base + (u32)off, x8 = base + (u32)val).
+         * Register relations are verified so only this loop's garbage
+         * entries are skipped, never an unrelated store. */
+        int g925v4_form = 0;
         if (gva3 == G925V3_GUEST_FN && !(mc->pc & 3) &&
-            ip[0] == 0xf82f6921u /* STR x1,[x9,x15] */ &&
-            ip[1] == 0xd5033bbfu /* DMB ISH */ &&
-            (uintptr_t)si->si_addr == (uintptr_t)(mc->regs[9] + mc->regs[15]) &&
             mc->regs[9] > 0x100000 && mc->regs[9] <= 0xffffffffull &&
             g_g925v3_skips < G925V3_MAX_SKIPS) {
+            uint64_t base = mc->regs[15];
+            uint64_t want_addr = base + (uint32_t)mc->regs[9];
+            uint64_t want_val = base + (uint32_t)mc->regs[5];
+            if (ip[0] == 0xf82f6921u /* STR x1,[x9,x15] */ &&
+                ip[1] == 0xd5033bbfu /* DMB ISH */ &&
+                (uintptr_t)si->si_addr == (uintptr_t)want_addr &&
+                mc->regs[1] == want_val)
+                g925v4_form = 1;
+            else if (ip[0] == 0xc89ffc28u /* STLR x8,[x1] */ &&
+                     (uintptr_t)si->si_addr == (uintptr_t)want_addr &&
+                     mc->regs[1] == want_addr &&
+                     mc->regs[8] == want_val)
+                g925v4_form = 2;
+        }
+        if (g925v4_form) {
             extern void w64_log_set_force(int); w64_log_set_force(1);
             g925v3_dump(gva3, mc);
             g_g925v3_skips++;
-            w64_log("[g925-diag-v3] fault-skip #%d guest_fn=%#llx host_off=%#zx STR x1,[x9,x15] base=%#llx off32=%#llx val32=%#llx addr=%p presents=%lu entry-left-unrelocated experimental-not-a-fix",
+            w64_log("[g925-diag-v3] fault-skip #%d guest_fn=%#llx host_off=%#zx %s base=%#llx off32=%#llx val32=%#llx addr=%p presents=%lu entry-left-unrelocated experimental-not-a-fix",
                     g_g925v3_skips, (unsigned long long)gva3, goff3,
+                    g925v4_form == 1 ? "STR x1,[x9,x15]" : "STLR x8,[x1]",
                     (unsigned long long)mc->regs[15],
                     (unsigned long long)mc->regs[9],
                     (unsigned long long)mc->regs[5], si->si_addr,
+                    hp_present_count());
+            w64_log("[g925-diag-v4] fault-skip #%d form=%s presents=%lu experimental-not-a-fix",
+                    g_g925v3_skips,
+                    g925v4_form == 1 ? "unaligned-str" : "aligned-stlr",
                     hp_present_count());
             mc->pc += 4;
             return;
@@ -354,8 +390,8 @@ static int g_rc = -1;
 static void *game_thread(void *arg)
 {
     (void)arg;
-    w64_g925_stage_detail("g925-diag-v3-armed",
-        "guest_fn=0x14033e5a0 dump=guest-code+blob fault-skip=bounded-64 experimental-not-a-fix");
+    w64_g925_stage_detail("g925-diag-v4-armed",
+        "guest_fn=0x14033e5a0 dump=guest-code+blob fault-skip=bounded-512 both-store-forms experimental-not-a-fix");
     w64_g925_stage("game-thread-start");
     if (w64_load(w64_gamedir)) { w64_g925_stage("w64-load-failed"); w64_log("[android] cannot load the game from %s", w64_gamedir); g_rc = 2; return NULL; }
     w64_g925_stage("w64-load-returned");

@@ -305,10 +305,14 @@ jobs:
           # fault-skip of the exact relocation store, both libraries.
           grep -m1 -F '[g925-diag-v3] fault-skip #%d' /tmp/libmain.strings
           grep -m1 -F '[g925-diag-v3] fault-skip #%d' /tmp/libmain19.strings
-          grep -m1 -F 'g925-diag-v3-armed' /tmp/libmain.strings
-          grep -m1 -F 'g925-diag-v3-armed' /tmp/libmain19.strings
           grep -m1 -F '[g925-diag-v3] dump begin' /tmp/libmain.strings
           grep -m1 -F '[g925-diag-v3] dump begin' /tmp/libmain19.strings
+          # g925-diag-v4 (issue #11): skip both store forms (unaligned
+          # STR + aligned STLR) of the garbage relocation entries.
+          grep -m1 -F '[g925-diag-v4] fault-skip #%d' /tmp/libmain.strings
+          grep -m1 -F '[g925-diag-v4] fault-skip #%d' /tmp/libmain19.strings
+          grep -m1 -F 'g925-diag-v4-armed' /tmp/libmain.strings
+          grep -m1 -F 'g925-diag-v4-armed' /tmp/libmain19.strings
           # winfg-proof-v1 (S24 Ultra System): sparse gate/ACTIVE proof +
           # R32F luma-nearest fallback in BOTH game libraries.
           for s in /tmp/libmain.strings /tmp/libmain19.strings; do
