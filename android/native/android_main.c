@@ -181,7 +181,9 @@ static void attach_surface(void)
 {
     ANativeWindow *nw = SDL_GetPointerProperty(SDL_GetWindowProperties(g_win), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, NULL);
     hp_wsi_set_window(nw);
-    w64_log("[android] surface %p", (void *)nw);
+    /* present-diag-v1 (issue #21): was w64_log (gated off in release);
+     * surface identity changes must be visible next to Present lines. */
+    w64_log_always("[present-diag] present-diag-v1 surface attach window=%p", (void *)nw);
 }
 
 #define WM_ACTIVATEAPP 0x001C
@@ -207,7 +209,7 @@ static bool SDLCALL app_lifecycle_watch(void *userdata, SDL_Event *e)
         hp_wsi_pause(1, 2000);
         hp_wsi_set_window(NULL);
         if (hp_dxvk_save_pipeline_cache) hp_dxvk_save_pipeline_cache();
-        w64_log("[android] paused (surface detached)");
+        w64_log_always("[present-diag] present-diag-v1 surface detach (paused)");
     } else if (e->type == SDL_EVENT_DID_ENTER_FOREGROUND) {
         w64_set_backgrounded(0);
         attach_surface();
@@ -910,6 +912,26 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
 #ifdef ROTTR_DXVK19
     a6xx_conservative_profile();   /* GPU is detected now; no DXVK device exists yet */
 #endif
+    /* present-diag-v1 (issue #21, DIAGNOSTIC logging only): one armed line
+     * on BOTH backends. An imported custom driver selects libmain (DXVK
+     * 3.2.1), where the libmain19-only a6xx profile above -- including
+     * DXVK_ASYNC=0, which only the 1.9 prepare.py async compiler reads --
+     * never runs; the modern backend has no local async compiler to
+     * toggle (docs/DXVK_MODERN.md). This line proves which backend and
+     * async state a given log actually ran, instead of assuming #1's
+     * 6xx settings applied. */
+    w64_log_always("[present-diag] present-diag-v1 armed backend=%s gpu=%s driver-mode=%s driver-name=%s dxvk-async-env=%s",
+                   ""
+#ifdef ROTTR_DXVK19
+                   "dxvk-native-1.9"
+#else
+                   "dxvk-3.2.1"
+#endif
+                   ,
+                   rottrGetDetectedGpu() ? rottrGetDetectedGpu() : "?",
+                   getenv("ROTTR_VK_DRIVER") ? getenv("ROTTR_VK_DRIVER") : "?",
+                   getenv("ROTTR_VK_DRIVER_NAME") ? getenv("ROTTR_VK_DRIVER_NAME") : "-",
+                   getenv("DXVK_ASYNC") ? getenv("DXVK_ASYNC") : "(unset)");
     int is_panvk = (rottrGetVulkanDriverSummary() && strcasestr(rottrGetVulkanDriverSummary(), "panvk"))
                 || (rottrGetDetectedGpu() && strcasestr(rottrGetDetectedGpu(), "panvk"));
     if (is_panvk) {

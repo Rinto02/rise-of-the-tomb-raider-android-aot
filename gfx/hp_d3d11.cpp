@@ -30,6 +30,10 @@ void* hp_wsi_host_open(uint32_t w, uint32_t h);
 void* hp_wsi_window_handle(void);
 void hp_wsi_present_begin(void);
 void hp_wsi_present_end(void);
+/* present-diag-v1 (issue #21): surface identity at Present time. Weak:
+ * host builds may not link a WSI layer. */
+__attribute__((weak)) uint64_t hp_wsi_surface_gen(void);
+__attribute__((weak)) int hp_wsi_has_window(void);
 void w64_sem_release(uint64_t h);
 void hp_dxvk_note(int i);   /* runtime/src/core.c dxvk-stage counters (8=present enter, 11=present exit) */
 int w64_native_image(uint64_t va);   // runtime/src/native_call.c: libmain + DXVK libraries
@@ -706,11 +710,14 @@ extern "C" int32_t hp_d3d11_create_device(void* adapter, uint32_t driver, uint32
 // headers), always emitted. Requested desc alone never proved what DXVK
 // settled on; this is the render size/format/MSAA evidence line. Log only.
 extern "C" void hp_swapchain_desc_log(void* sc, const char* when) {
-    if (!sc) { w64_log_error("[dxgi] %s actual: no swap chain", when); return; }
+    if (!sc) { w64_log_always("[dxgi] present-diag-v1 %s actual: no swap chain", when); return; }
     DXGI_SWAP_CHAIN_DESC d{};
     HRESULT hr = static_cast<IDXGISwapChain*>(sc)->GetDesc(&d);
-    if (FAILED(hr)) { w64_log_error("[dxgi] %s actual: GetDesc -> %#x", when, unsigned(hr)); return; }
-    w64_log_error("[dxgi] %s actual sc=%p %ux%u fmt %u refresh %u/%u msaa %u/%u usage %#x %u buffers effect %u flags %#x windowed %d",
+    if (FAILED(hr)) { w64_log_always("[dxgi] present-diag-v1 %s actual: GetDesc -> %#x", when, unsigned(hr)); return; }
+    /* present-diag-v1: w64_log_always, not w64_log_error -- the latter is
+     * gated off in release (loggers-off-v1), so this line never reached an
+     * exported log. A handful per session. */
+    w64_log_always("[dxgi] present-diag-v1 %s actual sc=%p %ux%u fmt %u refresh %u/%u msaa %u/%u usage %#x %u buffers effect %u flags %#x windowed %d",
                   when, sc, d.BufferDesc.Width, d.BufferDesc.Height, unsigned(d.BufferDesc.Format),
                   d.BufferDesc.RefreshRate.Numerator, d.BufferDesc.RefreshRate.Denominator,
                   d.SampleDesc.Count, d.SampleDesc.Quality, unsigned(d.BufferUsage), d.BufferCount,
@@ -737,6 +744,26 @@ extern "C" int32_t hp_dxgi_create_factory(uint32_t flags, const void* riid, void
 // waits on it before each frame.
 extern "C" void hp_dxvk_save_pipeline_cache(void) __attribute__((weak));
 extern "C" unsigned long hp_present_count(void) { return __atomic_load_n(&g_frame, __ATOMIC_RELAXED); }
+/* present-diag-v1 (issue #21, DIAGNOSTIC logging only, default-on, bounded):
+ * g_frame counts DXGI_PRESENT_TEST presents too, and TEST presents were
+ * excluded from every log line -- so a guest looping Present(TEST) after
+ * one real Present (occlusion polling) looked exactly like a hang and the
+ * stall watchdog, keyed on g_frame, never fired. Count real and TEST
+ * presents separately; the watchdog keys on real presents and its dump
+ * prints this snapshot. No behaviour change beyond that dump timing. */
+static uint64_t mono_ns();  /* defined below, with the frame pacer */
+static std::atomic<unsigned long> g_pd_real{0}, g_pd_test{0};
+static std::atomic<uint32_t> g_pd_last_hr{0};
+static std::atomic<uint64_t> g_pd_last_ns{0};
+extern "C" unsigned long hp_real_present_count(void) { return g_pd_real.load(std::memory_order_relaxed); }
+extern "C" void hp_present_diag_snapshot(unsigned long* real, unsigned long* test,
+                                         uint32_t* last_hr, int64_t* age_ms) {
+    *real = g_pd_real.load(std::memory_order_relaxed);
+    *test = g_pd_test.load(std::memory_order_relaxed);
+    *last_hr = g_pd_last_hr.load(std::memory_order_relaxed);
+    uint64_t last = g_pd_last_ns.load(std::memory_order_relaxed);
+    *age_ms = last ? (int64_t)((mono_ns() - last) / 1000000ull) : -1;
+}
 static std::atomic<uint32_t> g_st_gp_n{0}, g_st_cp_n{0}, g_st_sp_n{0};
 static std::atomic<uint64_t> g_st_gp_us{0}, g_st_cp_us{0}, g_st_sp_us{0};
 static int stutter_on() {
@@ -847,10 +874,13 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
     if (!waitlog_test) {
         hp_dxvk_note(8);
         if (wseq <= 64)
-            w64_log_always("[waitlog] a6xx-waitlog-v1 present-enter #%lu kind=%d sync=%u flags=%#x driver-mode=%s driver-name=%s",
+            w64_log_always("[waitlog] a6xx-waitlog-v1 present-enter #%lu kind=%d sync=%u flags=%#x driver-mode=%s driver-name=%s sc=%p surf-gen=%llu has-win=%d",
                            wseq, kind, sync, flags,
                            getenv("ROTTR_VK_DRIVER") ? getenv("ROTTR_VK_DRIVER") : "?",
-                           getenv("ROTTR_VK_DRIVER_NAME") ? getenv("ROTTR_VK_DRIVER_NAME") : "-");
+                           getenv("ROTTR_VK_DRIVER_NAME") ? getenv("ROTTR_VK_DRIVER_NAME") : "-",
+                           self,
+                           (unsigned long long)(hp_wsi_surface_gen ? hp_wsi_surface_gen() : 0),
+                           hp_wsi_has_window ? hp_wsi_has_window() : -1);
     }
     uint64_t pf0 = mono_ns();
     hp_wsi_present_begin();
@@ -872,6 +902,47 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
                            wseq, unsigned(hr), (pf1 - pf0) / 1e6, dxvk_ms, (pf3 - pf2) / 1e6,
                            waitlog_prev3 ? (pf3 - waitlog_prev3) / 1e6 : 0.0, sync, flags);
         waitlog_prev3 = pf3;
+        g_pd_real.store(wseq, std::memory_order_relaxed);
+        g_pd_last_hr.store((uint32_t)hr, std::memory_order_relaxed);
+        g_pd_last_ns.store(pf3, std::memory_order_relaxed);
+        /* present-diag-v1: device/swapchain state after each of the first
+         * 3 real presents, success included -- device-reset-v1 below only
+         * fires on an error hr, so issue #21 (Present #1 -> S_OK, then
+         * nothing) had no post-Present device evidence at all. QI/GetDesc
+         * on 3 presents only; every pointer released. */
+        if (wseq <= 3) {
+            IDXGISwapChain* sc = nullptr; ID3D11Device* dev = nullptr;
+            HRESULT reason = E_FAIL; DXGI_SWAP_CHAIN_DESC d{}; HRESULT dhr = E_FAIL;
+            long bb = -1;
+            if (SUCCEEDED(static_cast<IUnknown*>(self)->QueryInterface(__uuidof(IDXGISwapChain), reinterpret_cast<void**>(&sc))) && sc) {
+                dhr = sc->GetDesc(&d);
+                sc->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&dev));
+                if (dev) reason = dev->GetDeviceRemovedReason();
+                IDXGISwapChain3* sc3 = nullptr;
+                if (SUCCEEDED(sc->QueryInterface(__uuidof(IDXGISwapChain3), reinterpret_cast<void**>(&sc3))) && sc3) {
+                    bb = (long)sc3->GetCurrentBackBufferIndex(); sc3->Release();
+                }
+            }
+            w64_log_always("[present-diag] present-diag-v1 after-present #%lu hr=%#x removed-reason=%#x sc=%p dev=%p desc-hr=%#x %ux%u fmt=%u buffers=%u effect=%u bb-index=%ld surf-gen=%llu has-win=%d",
+                           wseq, unsigned(hr), unsigned(reason), (void*)sc, (void*)dev, unsigned(dhr),
+                           d.BufferDesc.Width, d.BufferDesc.Height, unsigned(d.BufferDesc.Format),
+                           d.BufferCount, unsigned(d.SwapEffect), bb,
+                           (unsigned long long)(hp_wsi_surface_gen ? hp_wsi_surface_gen() : 0),
+                           hp_wsi_has_window ? hp_wsi_has_window() : -1);
+            if (dev) dev->Release(); if (sc) sc->Release();
+        }
+    }
+    if (waitlog_test) {
+        /* present-diag-v1: TEST presents, first 8 then every 600th. A
+         * rising test count with real-presents frozen = guest alive and
+         * polling occlusion, not blocked inside Present. */
+        unsigned long t = g_pd_test.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (t <= 8 || t % 600 == 0)
+            w64_log_always("[present-diag] present-diag-v1 test-present #%lu hr=%#x sync=%u flags=%#x real-presents=%lu surf-gen=%llu has-win=%d",
+                           t, unsigned(hr), sync, flags,
+                           g_pd_real.load(std::memory_order_relaxed),
+                           (unsigned long long)(hp_wsi_surface_gen ? hp_wsi_surface_gen() : 0),
+                           hp_wsi_has_window ? hp_wsi_has_window() : -1);
     }
     if (w64_log_enabled() && !(flags & DXGI_PRESENT_TEST)) { /* loggers-off-v1: no perf aggregation */
         static uint64_t prev3, win0, s_int, s_gate, s_dxvk, s_pace, m_int, m_dxvk;
