@@ -35,6 +35,9 @@ jobs:
           rm -rf /tmp/stt
           javac -d /tmp/stt android/app/src/main/java/com/rottr/android/SaveTransfer.java tests/SaveTransferTest.java
           java -cp /tmp/stt com.rottr.android.SaveTransferTest
+          rm -rf /tmp/lrt
+          javac -d /tmp/lrt android/app/src/main/java/com/rottr/android/LowRam.java tests/TestLowRam.java
+          java -cp /tmp/lrt com.rottr.android.TestLowRam
       # ---- Builder image from GHCR (built once, reused) ----
       - name: Log in to GHCR
         uses: docker/login-action@v3
@@ -308,6 +311,10 @@ jobs:
           grep -m1 -F 'ROTTR_BUNDLED_VK_DIR' /tmp/dex.strings
           grep -m1 -F '[gfx] gfx-real-v1 preset=' /tmp/libmain.strings
           grep -m1 -F '[gfx] gfx-real-v1 preset=' /tmp/libmain19.strings
+          grep -m1 -F '[lowram-v1] lowram=' /tmp/dex.strings
+          grep -m1 -F '[lowram-v1] lowram=' /tmp/libmain.strings
+          grep -m1 -F '[lowram-v1] lowram=' /tmp/libmain19.strings
+          grep -m1 -F 'perf_lowram' /tmp/dex.strings
           ! grep -q -F 'wrote rottr_config.ini' /tmp/libmain.strings
           ! grep -q -F 'wrote rottr_config.ini' /tmp/libmain19.strings
           grep -m1 -F 'stretch-off-v1-opt-in' /tmp/libmain19.strings

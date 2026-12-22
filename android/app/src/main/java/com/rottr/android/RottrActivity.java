@@ -719,9 +719,29 @@ public class RottrActivity extends SDLActivity {
         Launcher.migrateSavesToPrivate(this);
         nativeSetenv("W64_SAVEDIR", Launcher.saveDir(this).getAbsolutePath());
 
+        /* lowram-v1 overlay (issue #22): launcher extras win, else
+         * recompute from prefs+RAM (direct launch). Launch values/env
+         * only; saved prefs untouched. Always explicit env, on or
+         * off, so a stale env can never enable the profile. */
+        LowRam.State lowRam;
+        if (in != null && in.hasExtra("perf_lowram_effective")) {
+            String m = in.getStringExtra("perf_lowram");
+            String r = in.getStringExtra("perf_lowram_reason");
+            lowRam = new LowRam.State(m != null ? m : "auto",
+                    in.getBooleanExtra("perf_lowram_effective", false),
+                    r != null ? r : "launcher");
+        } else {
+            lowRam = Launcher.lowRam(this, prefs);
+        }
+        int[] lowRamPanel = Launcher.panelSize(this);
+        nativeSetenv("W64_LOWRAM", lowRam.effective ? "1" : "0");
+        nativeSetenv("W64_LOWRAM_MODE", lowRam.mode);
+        nativeSetenv("W64_LOWRAM_REASON", lowRam.reason);
+
         /* Graphics preset & FPS cap */
         String preset = (in != null && in.hasExtra("gfx_preset")) ? in.getStringExtra("gfx_preset") : prefs.getString(Launcher.PREF_PRESET, "balanced");
         int fpsCap = (in != null && in.hasExtra("fps_cap")) ? in.getIntExtra("fps_cap", 60) : prefs.getInt(Launcher.PREF_FPS, 60);
+        if (lowRam.effective) fpsCap = LowRam.FPS_CAP;
         nativeSetenv("W64_GFX_PRESET", preset);
         nativeSetenv("W64_FPS_CAP", String.valueOf(fpsCap));
         /* winfg-v1: always set, on or off, so a stale env can never
@@ -729,6 +749,7 @@ public class RottrActivity extends SDLActivity {
         boolean winfg = (in != null && in.hasExtra("winfg_x2"))
                 ? in.getBooleanExtra("winfg_x2", false)
                 : prefs.getBoolean(Launcher.PREF_WINFG, false);
+        if (lowRam.effective) winfg = false;
         nativeSetenv("ROTTR_WINFG", winfg ? "2" : "0");
         /* gfx-clarity-v1: authoritative AA + blur toggles, always set
          * (rottr_compat.c applies them to the real registry after the
@@ -742,6 +763,7 @@ public class RottrActivity extends SDLActivity {
         boolean dof = (in != null && in.hasExtra("depth_of_field"))
                 ? in.getBooleanExtra("depth_of_field", false)
                 : prefs.getBoolean(Launcher.PREF_DOF, false);
+        if (lowRam.effective) { aa = "off"; motionBlur = false; dof = false; }
         nativeSetenv("W64_AA_MODE", aa);
         nativeSetenv("W64_MOTION_BLUR", motionBlur ? "1" : "0");
         nativeSetenv("W64_DOF", dof ? "1" : "0");
@@ -753,6 +775,10 @@ public class RottrActivity extends SDLActivity {
         String sharpen = (in != null && in.hasExtra("upscale_sharpen")) ? in.getStringExtra("upscale_sharpen")
                 : Launcher.sharpenMode(prefs);
         if (!"low".equals(sharpen) && !"high".equals(sharpen)) sharpen = "default";
+        if (lowRam.effective) {
+            upscale = lowRamPanel[0] <= 1920 ? "sgsr1" : "off";
+            if ("sgsr1".equals(upscale)) sharpen = "low";
+        }
         nativeSetenv("ROTTR_UPSCALE", upscale);
         nativeSetenv("ROTTR_UPSCALE_SHARP", sharpen);
         String gameLang = (in != null && in.hasExtra("game_lang")) ? in.getStringExtra("game_lang")
@@ -865,6 +891,7 @@ public class RottrActivity extends SDLActivity {
          * equal to the panel keeps the exact old native path (no fixed
          * surface, no W64_RENDER_SIZE, SDL reports the real window). */
         String resMode = (in != null && in.hasExtra("res_mode")) ? in.getStringExtra("res_mode") : prefs.getString(Launcher.PREF_RES, "720");
+        if (lowRam.effective) resMode = LowRam.RES_MODE;
         int[] panel = Launcher.panelSize(this);
         int[] rs = RenderRes.renderSize(resMode, panel[0], panel[1]);
         boolean upscaling = !"off".equals(upscale);
@@ -896,10 +923,25 @@ public class RottrActivity extends SDLActivity {
                 + " upscale-v1=" + upscale + " sharpen=" + sharpen
                 + " surface=" + (upscaling ? panel[0] + "x" + panel[1] : "render")
                 + " re2-wiring-v1 lang=" + gameLang);
+        // lowram-v1 proof line (issue #22): one always-emitted line
+        // naming the overlay state and every cap it applied.
+        Log.i("ROTTRRecomp", "[lowram-v1] lowram=" + lowRam.mode
+                + " effective=" + (lowRam.effective ? 1 : 0)
+                + " reason=" + lowRam.reason
+                + " preset=" + (lowRam.effective ? "lowram-column" : preset)
+                + " res=" + resMode + " render=" + rs[0] + "x" + rs[1]
+                + " aa=" + aa + " cap=" + fpsCap
+                + " winfg=" + (winfg ? "x2" : "off")
+                + " upscale=" + upscale
+                + " maxDeviceMemory=" + (lowRam.effective ? LowRam.MAX_DEVICE_MEMORY_MB : 0)
+                + " compiler-threads=" + (lowRam.effective ? LowRam.COMPILER_THREADS : 0)
+                + " maxFrameLatency=" + (lowRam.effective ? LowRam.MAX_FRAME_LATENCY : 0)
+                + " chunk-mb=" + (lowRam.effective ? LowRam.CHUNK_MB : 32));
         Launcher.g925Stage(user, "rottr-config-done",
                 "driver=" + selectedMode
                 + " cache=" + (cacheKey != null ? cacheKey : "legacy-auto-system")
-                + " res=" + resMode + " preset=" + preset + " fps=" + fpsCap);
+                + " res=" + resMode + " preset=" + preset + " fps=" + fpsCap
+                + " lowram=" + lowRam.mode + "/" + (lowRam.effective ? 1 : 0));
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {

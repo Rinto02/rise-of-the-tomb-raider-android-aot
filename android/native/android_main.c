@@ -866,6 +866,18 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         setenv("MESA_SHADER_CACHE_DIR", mcache, 0);
         setenv("XDG_CACHE_HOME", mcache, 0);
     }
+    /* lowram-v1 (issue #22): explicit on every launch, before any
+     * driver/DXVK init, so a stale env can never enable the caps.
+     * HP_DXVK_CHUNK_MB is the 1.9 allocator chunk (prepare.py, 32 MiB
+     * default; 3.2.1 has no equivalent knob). The Mesa cap bounds the
+     * on-disk shader cache only; neither DXVK backend exposes a
+     * state/shader-cache size cap, so none is claimed. */
+    {
+        const char *lre = getenv("W64_LOWRAM");
+        int lowram_env = lre && !strcmp(lre, "1");
+        setenv("HP_DXVK_CHUNK_MB", lowram_env ? "16" : "32", 0); /* debug property still wins; proof line prints actual */
+        if (lowram_env) setenv("MESA_SHADER_CACHE_MAX_SIZE", "128M", 0);
+    }
     /* HP_DXVK_IMPLICIT_FLUSH was a 1.9 local patch; 3.2.1 dynamic
      * rendering owns its own submission boundaries. */
     {
@@ -944,31 +956,68 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
                rottrGetVulkanDriverSummary() ? rottrGetVulkanDriverSummary() : "?");
       w64_g925_stage_detail("driver-load-done", d); }
 
-    if (!getenv("DXVK_CONFIG_FILE")) {
+    {
+        const char *lre = getenv("W64_LOWRAM");
+        int lowram0 = lre && !strcmp(lre, "1");
         long pages0 = sysconf(_SC_PHYS_PAGES), ps0 = sysconf(_SC_PAGESIZE);
-        uint64_t ram0 = (pages0 > 0 && ps0 > 0) ? (uint64_t)pages0 * (uint64_t)ps0 : (8ull << 30);
-        int low_ram0 = (ram0 <= (9ull << 30));
-        char confp[1200];
-        snprintf(confp, sizeof confp, "%s/dxvk.conf", w64_userdir);
-        FILE *cf = fopen(confp, "w");
-        if (cf) {
-            /* core-only-v1: no forced MSAA/barriers/latency/cache/compiler
-             * lines (DXVK defaults); only low-RAM/PanVK memory caps stay.
-             * dxgi.maxDeviceMemory verified present in 3.2.1
-             * (src/dxgi/dxgi_options.cpp), so it is kept.
-             * Rewritten every launch so a stale conf cannot re-force them. */
-            if (is_panvk) {
-                fprintf(cf,
-                    "dxgi.maxDeviceMemory = 1536\n");
-            } else if (low_ram0) {
-                /* <=8 GB devices (e.g. One UI + RADV): 32 MiB DXVK allocator slabs & 2048 MiB
-                 * DXGI VRAM cap reduce fragmentation spikes and prevent Android LMK kills. */
-                fprintf(cf,
-                    "dxgi.maxDeviceMemory = 2048\n");
+        uint64_t ram0 = (pages0 > 0 && ps0 > 0) ? (uint64_t)pages0 * (uint64_t)ps0 : 0;
+        int low_ram0 = (ram0 == 0 || ram0 <= (9ull << 30)); /* unknown keeps old 2048 cap */
+        /* lowram-v1 actuals for the proof line; 0/-1 = not written
+         * (debug DXVK_CONFIG_FILE replaced our conf, or no cap). */
+        int lr_maxmem = 0, lr_threads = -1, lr_latency = -1, lr_conf = 0;
+        if (!getenv("DXVK_CONFIG_FILE")) {
+            char confp[1200];
+            snprintf(confp, sizeof confp, "%s/dxvk.conf", w64_userdir);
+            FILE *cf = fopen(confp, "w");
+            if (cf) {
+                /* core-only-v1: no forced MSAA/barriers/latency/cache/compiler
+                 * lines (DXVK defaults); only low-RAM/PanVK memory caps stay.
+                 * dxgi.maxDeviceMemory verified present in 3.2.1
+                 * (src/dxgi/dxgi_options.cpp), so it is kept.
+                 * Rewritten every launch so a stale conf cannot re-force them.
+                 * lowram-v1 (issue #22, experimental) is the one exception:
+                 * on a 4 GB phone the reported VRAM budget drops to
+                 * 1024 MiB so the game's texture streaming budgets for
+                 * Low textures, compiler workers cap at 2 (each holds
+                 * compile state during area loads) and one frame in
+                 * flight drops a queued frame's buffers. Option names
+                 * are long-standing DXVK config keys in both backends
+                 * (dxvk.numCompilerThreads, dxgi.maxFrameLatency);
+                 * an unknown key is ignored by DXVK's parser, never
+                 * fatal, and the proof line below names what was
+                 * written. OOM relief unproven until reporter test. */
+                if (lowram0) {
+                    lr_maxmem = 1024; lr_threads = 2; lr_latency = 1;
+                    fprintf(cf,
+                        "dxgi.maxDeviceMemory = 1024\n"
+                        "dxvk.numCompilerThreads = 2\n"
+                        "dxgi.maxFrameLatency = 1\n");
+                } else if (is_panvk) {
+                    lr_maxmem = 1536;
+                    fprintf(cf,
+                        "dxgi.maxDeviceMemory = 1536\n");
+                } else if (low_ram0) {
+                    /* <=8 GB devices (e.g. One UI + RADV): 32 MiB DXVK allocator slabs & 2048 MiB
+                     * DXGI VRAM cap reduce fragmentation spikes and prevent Android LMK kills. */
+                    lr_maxmem = 2048;
+                    fprintf(cf,
+                        "dxgi.maxDeviceMemory = 2048\n");
+                }
+                fclose(cf);
+                setenv("DXVK_CONFIG_FILE", confp, 0);
+                lr_conf = 1;
             }
-            fclose(cf);
-            setenv("DXVK_CONFIG_FILE", confp, 0);
         }
+        w64_log_always("[lowram-v1] lowram=%s effective=%d reason=%s ram=%lluMiB preset-column=%s maxDeviceMemory=%d compiler-threads=%d maxFrameLatency=%d chunk-mb=%s mesa-cache-max=%s conf=%s",
+                       getenv("W64_LOWRAM_MODE") ? getenv("W64_LOWRAM_MODE") : "auto",
+                       lowram0,
+                       getenv("W64_LOWRAM_REASON") ? getenv("W64_LOWRAM_REASON") : "native-direct",
+                       (unsigned long long)(ram0 >> 20),
+                       lowram0 ? "lowram" : "saved",
+                       lr_maxmem, lr_threads, lr_latency,
+                       getenv("HP_DXVK_CHUNK_MB") ? getenv("HP_DXVK_CHUNK_MB") : "?",
+                       lowram0 ? "128M" : "default",
+                       lr_conf ? "written" : "debug-override-or-failed");
     }
 
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");

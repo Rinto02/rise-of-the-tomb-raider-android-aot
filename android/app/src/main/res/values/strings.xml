@@ -23,6 +23,7 @@
     <string name="status_save_imported">Saves imported: %1$d files. Previous saves backed up as %2$s.</string>
     <string name="status_save_import_failed">Save import failed: %1$s</string>
     <string name="setting_preset">Preset: %1$s</string>
+    <string name="setting_lowram">Ultra-Low RAM (experimental): %1$s</string>
     <string name="preset_low">Low</string>
     <string name="preset_balanced">Balanced</string>
     <string name="preset_high">High</string>
@@ -190,6 +191,7 @@ Community Port · Not affiliated with Square Enix or Eidos-Montréal</string>
     <string name="sec_driver_cache">Driver &amp; Cache</string>
     <string name="preview_caption">Touch layout preview: move stick, weapon chip, camera stick and action arc</string>
     <string name="label_preset">Preset</string>
+    <string name="label_lowram">Ultra-Low RAM (experimental)</string>
     <string name="label_resolution">Resolution</string>
     <string name="label_aa">Anti-Aliasing</string>
     <string name="label_motion_blur">Motion Blur</string>

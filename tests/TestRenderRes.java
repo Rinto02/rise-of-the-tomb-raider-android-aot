@@ -57,6 +57,16 @@ public class TestRenderRes {
                 "h900 on 720 panel -> native");
         check("native".equals(RenderRes.effectiveMode("720", 1280, 720)),
                 "720-wide mode on 1280 panel -> native");
+        // lowram-v1 overlay-only 432: 768 wide, never in the cycler,
+        // and a somehow-saved 432 maps to the cycler floor, not native.
+        size("432", 2400, 1080, 768, 352);
+        size("432", 2772, 1280, 768, 352);
+        size("432", 1280, 720, 768, 432);
+        check("432".equals(RenderRes.normalizeResMode("432")), "432 kept");
+        for (String m : RenderRes.resModes(2400, 1080))
+            check(!"432".equals(m), "432 not offered in cycler");
+        check("540".equals(RenderRes.effectiveMode("432", 2400, 1080)),
+                "saved 432 -> cycler floor 540");
         // Portrait metrics and odd panels stay sane and even.
         size("h640", 1280, 2772, 1386, 640);
         for (int[] p : new int[][]{{2772, 1280}, {2400, 1080}, {1920, 1080},

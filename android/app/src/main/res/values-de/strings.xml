@@ -23,6 +23,7 @@
     <string name="status_save_imported">Spielstände importiert: %1$d Dateien. Vorherige Spielstände als %2$s gesichert.</string>
     <string name="status_save_import_failed">Spielstand-Import fehlgeschlagen: %1$s</string>
     <string name="setting_preset">Preset: %1$s</string>
+    <string name="setting_lowram">Ultra-niedriger RAM (experimentell): %1$s</string>
     <string name="preset_low">Niedrig</string>
     <string name="preset_balanced">Ausgewogen</string>
     <string name="preset_high">Hoch</string>
@@ -190,6 +191,7 @@ Community-Port · Nicht mit Square Enix oder Eidos-Montréal verbunden</string>
     <string name="sec_driver_cache">Treiber &amp; Cache</string>
     <string name="preview_caption">Touch-Layout-Vorschau: Bewegungs-Stick, Waffen-Chip, Kamera-Stick und Aktionsbogen</string>
     <string name="label_preset">Preset</string>
+    <string name="label_lowram">Ultra-niedriger RAM (experimentell)</string>
     <string name="label_resolution">Auflösung</string>
     <string name="label_aa">Anti-Aliasing</string>
     <string name="label_motion_blur">Bewegungsunschärfe</string>

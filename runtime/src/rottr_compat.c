@@ -84,33 +84,50 @@ void rottr_purge_forced_gfx(void)
  * Applied only when the launcher preset (or this table version)
  * changes, so in-game changes persist until the preset is switched.
  * Fullscreen size + ResolutionModifier=1000 sync every launch so the
- * launcher resolution is unambiguous (registry had stale 800x600). */
+ * launcher resolution is unambiguous (registry had stale 800x600).
+ *
+ * lowram-v1 (issue #22, experimental): W64_LOWRAM=1 applies a fourth
+ * column below Low for 4 GB-class phones (OOM loading larger areas).
+ * Only values already proven above: the game's own Low preset writes
+ * Texture 0 / Filtering 0 / LOD 1 / Foliage 0 / SSR 0 / TressFX 0, so
+ * TextureQuality drops Medium(1) -> Low(0) and filtering 4x ->
+ * Trilinear(0) -- the texture downscale the reporter asked for, via
+ * the game's own quality enum (no fake mip clamp). LOD stays 1 and
+ * ShadowQuality stays 1: 0 for either is unproven in this repo and
+ * is not guessed. AO/contact-shadow/volumetric/CAS values are also
+ * unproven here and untouched. The marker carries the lowram flag,
+ * so turning the profile Off reapplies the saved preset column and
+ * turning it On reapplies this column; saved launcher prefs are
+ * never overwritten. OOM relief unproven until reporter device test. */
 void rottr_apply_gfx_preset(const char *preset, int sw, int sh)
 {
     const char *k = "hkcu\\software\\crystal dynamics\\rise of the tomb raider\\graphics";
     if (!preset || (strcmp(preset, "low") && strcmp(preset, "high"))) preset = "balanced";
     int low = !strcmp(preset, "low"), high = !strcmp(preset, "high");
-    /*              low balanced high */
-    struct { const char *n; uint32_t v[3]; } t[] = {
-        { "TextureQuality",         { 1, 2, 3 } }, /* Medium / High / Very High */
-        { "TextureFiltering",       { 2, 4, 4 } }, /* 4x / 16x / 16x */
-        { "LevelOfDetail",          { 1, 2, 3 } },
-        { "ShadowQuality",          { 1, 2, 2 } }, /* game default 2 kept; 3 unproven cost */
-        { "SoftShadowQuality",      { 0, 1, 1 } },
-        { "DynamicFoliage",         { 0, 1, 2 } },
-        { "Tessellation",           { 0, 1, 1 } },
-        { "ScreenSpaceReflections", { 0, 1, 1 } },
-        { "TressFX",                { 0, 1, 1 } },
-        { "FXAA",                   { 1, 0, 0 } },
-        { "SMAA",                   { 0, 1, 1 } },
-        { "SSAAQuality",            { 0, 0, 0 } },
-        { "FilmGrain",              { 0, 0, 0 } },
-        { "VignetteBlur",           { 0, 0, 0 } },
+    const char *lre = getenv("W64_LOWRAM");
+    int lowram = lre && !strcmp(lre, "1");
+    /*         lowram low balanced high */
+    struct { const char *n; uint32_t v[4]; } t[] = {
+        { "TextureQuality",         { 0, 1, 2, 3 } }, /* Low / Medium / High / Very High */
+        { "TextureFiltering",       { 0, 2, 4, 4 } }, /* Trilinear / 4x / 16x / 16x */
+        { "LevelOfDetail",          { 1, 1, 2, 3 } }, /* game Low writes 1; 0 unproven */
+        { "ShadowQuality",          { 1, 1, 2, 2 } }, /* game default 2 kept; 0/3 unproven */
+        { "SoftShadowQuality",      { 0, 0, 1, 1 } },
+        { "DynamicFoliage",         { 0, 0, 1, 2 } },
+        { "Tessellation",           { 0, 0, 1, 1 } },
+        { "ScreenSpaceReflections", { 0, 0, 1, 1 } },
+        { "TressFX",                { 0, 0, 1, 1 } },
+        { "FXAA",                   { 0, 1, 0, 0 } }, /* lowram AA off (clarity row too) */
+        { "SMAA",                   { 0, 0, 1, 1 } },
+        { "SSAAQuality",            { 0, 0, 0, 0 } },
+        { "FilmGrain",              { 0, 0, 0, 0 } },
+        { "VignetteBlur",           { 0, 0, 0, 0 } },
     };
-    int col = low ? 0 : high ? 2 : 1;
+    int col = lowram ? 0 : low ? 1 : high ? 3 : 2;
     char marker[1400], want[64], have[64] = "";
     snprintf(marker, sizeof marker, "%s/.gfx_real_v1", w64_userdir);
-    snprintf(want, sizeof want, "gfx-real-v1:%s\n", preset);
+    snprintf(want, sizeof want, "gfx-real-v1:%s%s\n", preset,
+             lowram ? ":lowram-v1" : "");
     FILE *mf = fopen(marker, "rb");
     if (mf) { size_t n = fread(have, 1, sizeof have - 1, mf); have[n] = 0; fclose(mf); }
     int applied = strcmp(have, want) != 0;
@@ -126,6 +143,7 @@ void rottr_apply_gfx_preset(const char *preset, int sw, int sh)
     const char *mbe = getenv("W64_MOTION_BLUR"), *dofe = getenv("W64_DOF");
     uint32_t mb = mbe && !strcmp(mbe, "1") ? 1 : 0;
     uint32_t dof = dofe && !strcmp(dofe, "1") ? 1 : 0;
+    if (lowram) { aa = "off"; mb = 0; dof = 0; } /* overlay, even on direct launch */
     char cmarker[1400], cwant[96], chave[96] = "";
     snprintf(cmarker, sizeof cmarker, "%s/.gfx_clarity_v1", w64_userdir);
     snprintf(cwant, sizeof cwant, "gfx-clarity-v1:aa=%s,mb=%u,dof=%u\n", aa, mb, dof);
@@ -153,10 +171,11 @@ void rottr_apply_gfx_preset(const char *preset, int sw, int sh)
     char stale[1500];
     snprintf(stale, sizeof stale, "%s/game_overlay/rottr_config.ini", w64_userdir); unlink(stale);
     snprintf(stale, sizeof stale, "%s/.cfg_rottr_v9", w64_userdir); unlink(stale);
-    w64_log_error("[gfx] gfx-real-v1 preset=%s applied=%d gfx-clarity-v1 clarity_applied=%d aa=%s motionblur=%u dof=%u ssaa=0 render=%dx%d tex=%u filt=%u lod=%u shadow=%u soft=%u foliage=%u tess=%u grain=0 vignette=0 resmod=1000",
+    w64_log_error("[gfx] gfx-real-v1 preset=%s applied=%d gfx-clarity-v1 clarity_applied=%d aa=%s motionblur=%u dof=%u ssaa=0 render=%dx%d tex=%u filt=%u lod=%u shadow=%u soft=%u foliage=%u tess=%u grain=0 vignette=0 resmod=1000 lowram-v1 lowram=%d column=%s",
                    preset, applied, clarity_applied, aa, mb, dof, sw, sh,
                    t[0].v[col], t[1].v[col], t[2].v[col], t[3].v[col],
-                   t[4].v[col], t[5].v[col], t[6].v[col]);
+                   t[4].v[col], t[5].v[col], t[6].v[col],
+                   lowram, lowram ? "lowram" : preset);
 }
 
 static void ret_zero_(CPU *c) { RET(0); }

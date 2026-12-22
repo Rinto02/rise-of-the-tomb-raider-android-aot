@@ -65,6 +65,7 @@ public class Launcher extends Activity {
     static final String PREF_MOTION_BLUR = "motion_blur"; // gfx-clarity-v1, default off
     static final String PREF_DOF = "depth_of_field";      // gfx-clarity-v1, default off
     static final String PREF_PRESET = "gfx_preset"; // low | balanced | high
+    static final String PREF_LOWRAM = "perf_lowram"; // auto | on | off, default auto (lowram-v1, issue #22)
     static final String PREF_FPS = "fps_cap";      // 30 | 60 | 90 | 120
     static final String PREF_TOUCH = "touch_mode"; // legacy only, deleted: touch is always on
     static final String PREF_HUD = "hud_on";       // boolean, default on
@@ -93,6 +94,31 @@ public class Launcher extends Activity {
         String m = p.getString(PREF_LANG, "english");
         for (String l : GAME_LANGS) if (l.equals(m)) return m;
         return "english";
+    }
+    /* lowram-v1 (issue #22) experimental Ultra-Low RAM profile:
+     * Auto/On/Off pref, launch overlay only -- saved prefs are never
+     * overwritten, so Off restores the player's exact settings
+     * (Shadow lowend-v1 pattern). Auto triggers only on known RAM
+     * <= 5 GiB (4 GB class); unknown RAM never auto-triggers. The
+     * decision itself is pure/host-tested in LowRam.java. */
+    static String lowRamMode(SharedPreferences p) {
+        return LowRam.normalizeMode(p.getString(PREF_LOWRAM, "auto"));
+    }
+    static long totalRamBytes(android.content.Context ctx) {
+        try {
+            android.app.ActivityManager am = (android.app.ActivityManager)
+                    ctx.getSystemService(android.content.Context.ACTIVITY_SERVICE);
+            if (am == null) return 0;
+            android.app.ActivityManager.MemoryInfo mi =
+                    new android.app.ActivityManager.MemoryInfo();
+            am.getMemoryInfo(mi);
+            return mi.totalMem;
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+    static LowRam.State lowRam(android.content.Context ctx, SharedPreferences p) {
+        return LowRam.decide(lowRamMode(p), totalRamBytes(ctx));
     }
     // core-only-v1: ZeroFG, graphics-compression and perf switches removed (2026-12-14).
     private TextView status, helpView, locationView, panelTitle, menuHint;
@@ -124,7 +150,7 @@ public class Launcher extends Activity {
     private View padEditorRoot;
     private int confirmKeyDown, stickDir, lastNavDir;
     private long lastNavTime;
-    private IceRow presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, cameraStickBtn, swipeSensBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn, exportSavesBtn, exportSavesZipBtn, importSavesBtn;
+    private IceRow presetBtn, lowramBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, cameraStickBtn, swipeSensBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn, exportSavesBtn, exportSavesZipBtn, importSavesBtn;
     private IceRow gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn;
     private InputManager inputManager;
     private final InputManager.InputDeviceListener gamepadListener = new InputManager.InputDeviceListener() {
@@ -313,11 +339,8 @@ public class Launcher extends Activity {
     }
 
     private boolean isLowRamDevice() {
-        android.app.ActivityManager am = (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
-        if (am == null) return false;
-        android.app.ActivityManager.MemoryInfo mi = new android.app.ActivityManager.MemoryInfo();
-        am.getMemoryInfo(mi);
-        return mi.totalMem > 0L && mi.totalMem <= (9L << 30);
+        long ram = totalRamBytes(this);
+        return ram > 0L && ram <= (9L << 30);
     }
 
     private String defaultPreset() { return "balanced"; }
@@ -362,6 +385,21 @@ public class Launcher extends Activity {
         // and the value is live text.
         presetBtn.valueSprite = null;
         presetBtn.liveValue = true;
+
+        if (lowramBtn != null) {
+            // lowram-v1: value shows the pref; Auto also names whether
+            // it will actually trigger on this phone, so a 4 GB player
+            // is never surprised by the overlay.
+            LowRam.State lr = lowRam(this, p);
+            String lrLabel = getString("on".equals(lr.mode) ? R.string.hud_on
+                    : "off".equals(lr.mode) ? R.string.hud_off : R.string.drv_auto);
+            if ("auto".equals(lr.mode))
+                lrLabel += " (" + getString(lr.effective ? R.string.hud_on : R.string.hud_off) + ")";
+            lowramBtn.setText(getString(R.string.setting_lowram, lrLabel));
+            lowramBtn.valueText = lrLabel;
+            lowramBtn.valueSprite = null;
+            lowramBtn.liveValue = true;
+        }
 
         // Actual render pixels for this panel, from the same RenderRes
         // the game launches with. No fictional "720p" for 1280x592.
@@ -487,7 +525,7 @@ public class Launcher extends Activity {
         // universal v2.0.0") in wide Noto overlapped the label. Live
         // launcher-font value + ellipsize in onDraw keeps it clear.
         drvBtn.liveValue = selCustom != null;
-        for (IceRow r : new IceRow[]{presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, cameraStickBtn, swipeSensBtn, padPopupBtn, drvBtn}) {
+        for (IceRow r : new IceRow[]{presetBtn, lowramBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, cameraStickBtn, swipeSensBtn, padPopupBtn, drvBtn}) {
             if (r != null) r.invalidate();
         }
         removeDrvBtn.setVisibility(selCustom != null ? View.VISIBLE : View.GONE);
@@ -523,6 +561,10 @@ public class Launcher extends Activity {
 
     private void cyclePreset(int dir) {
         cycleStringPref(PREF_PRESET, defaultPreset(), new String[]{"low", "balanced", "high"}, dir);
+    }
+
+    private void cycleLowRam(int dir) {
+        cycleStringPref(PREF_LOWRAM, "auto", new String[]{"auto", "on", "off"}, dir);
     }
 
     private void cycleRes(int dir) {
@@ -665,6 +707,31 @@ public class Launcher extends Activity {
           .append(" swipe_sensitivity=").append(PadView.swipeSensitivityPercent(p))
           .append(" pad_popup=").append(p.getBoolean(PREF_PAD_POPUP, true))
           .append(" core=core-only-v1 load=load-v1 hang=hang-v2\n");
+        // lowram-v1 (issue #22): saved settings above stay untouched;
+        // this line names the launch overlay that will actually run.
+        LowRam.State diagLr = lowRam(this, p);
+        long diagRam = totalRamBytes(this);
+        int[] diagLrRs = RenderRes.renderSize(LowRam.RES_MODE, diagPanel[0], diagPanel[1]);
+        sb.append("[lowram-v1] lowram=").append(diagLr.mode)
+          .append(" effective=").append(diagLr.effective ? 1 : 0)
+          .append(" reason=").append(diagLr.reason)
+          .append(" ram=").append(diagRam > 0
+                  ? String.format(Locale.ROOT, "%.1fGiB", diagRam / (double) LowRam.GIB)
+                  : "unknown");
+        if (diagLr.effective) {
+            sb.append(" preset=lowram-column res=").append(LowRam.RES_MODE)
+              .append(" render=").append(diagLrRs[0]).append('x').append(diagLrRs[1])
+              .append(" aa=off motionblur=0 dof=0 cap=").append(LowRam.FPS_CAP)
+              .append(" winfg=off upscale=")
+              .append(diagPanel[0] <= 1920 ? "sgsr1" : "off")
+              .append(" maxDeviceMemory=").append(LowRam.MAX_DEVICE_MEMORY_MB)
+              .append(" compiler-threads=").append(LowRam.COMPILER_THREADS)
+              .append(" maxFrameLatency=").append(LowRam.MAX_FRAME_LATENCY)
+              .append(" chunk-mb=").append(LowRam.CHUNK_MB)
+              .append(" mesa-cache-max=").append(LowRam.MESA_CACHE_MAX)
+              .append(" saved-prefs=untouched");
+        }
+        sb.append('\n');
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
         if (cd != null) {
             sb.append("Custom Vulkan Driver: ").append(cd.name).append(" (").append(cd.dirPath).append('/').append(cd.libName).append(")\n");
@@ -1947,6 +2014,7 @@ public class Launcher extends Activity {
         importBtn = featureButton(R.string.btn_import_folder, v -> pickFolder());
         packBtn = featureButton(R.string.btn_import_pack, v -> pickPack());
         presetBtn = featureButton(0, v -> cyclePreset(1));
+        lowramBtn = featureButton(0, v -> cycleLowRam(1));
         resBtn = featureButton(0, v -> cycleRes(1));
         aaBtn = featureButton(0, v -> cycleAa(1));
         motionBlurBtn = featureButton(0, v -> togglePref(PREF_MOTION_BLUR, false));
@@ -2028,6 +2096,8 @@ public class Launcher extends Activity {
         importSavesBtn = featureButton(R.string.btn_import_saves, v -> pickSaveImport());
 
         setupRow(presetBtn, "ic_gear", "lbl_preset", R.string.label_preset, MODE_CHEV);
+        // lowram-v1: no new sprites (CI pins 78); live label like AA.
+        setupRow(lowramBtn, "ic_sliders", null, R.string.label_lowram, MODE_CHEV);
         setupRow(resBtn, "ic_monitor", "lbl_resolution", R.string.label_resolution, MODE_CHEV);
         // gfx-clarity-v1: no new sprites (CI pins 78); existing icons,
         // live launcher-font labels.
@@ -2082,6 +2152,7 @@ public class Launcher extends Activity {
         // gfx-clarity-v1 rows in the same scrolling panel (pad focus
         // scrolls the cursor on screen); 96 px rows like Controls.
         addFeature(pageGfx, presetBtn, 96, 10);
+        addFeature(pageGfx, lowramBtn, 96, 10);
         addFeature(pageGfx, resBtn, 96, 10);
         addFeature(pageGfx, aaBtn, 96, 10);
         addFeature(pageGfx, motionBlurBtn, 96, 10);
@@ -2171,6 +2242,7 @@ public class Launcher extends Activity {
         // Left/right on the pad steps these rows; a tap/A is one step
         // forward, exactly as the old buttons behaved.
         cyclers.put(presetBtn, this::cyclePreset);
+        cyclers.put(lowramBtn, this::cycleLowRam);
         cyclers.put(resBtn, this::cycleRes);
         cyclers.put(aaBtn, this::cycleAa);
         cyclers.put(motionBlurBtn, d -> togglePref(PREF_MOTION_BLUR, false));
@@ -2188,7 +2260,7 @@ public class Launcher extends Activity {
 
         // Focus order, exactly the rows above. Disabled/hidden rows
         // (empty cache, no custom driver) are skipped live.
-        pageButtons.add(new ArrayList<>(java.util.Arrays.asList(presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, drvBtn, hudBtn)));
+        pageButtons.add(new ArrayList<>(java.util.Arrays.asList(presetBtn, lowramBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, drvBtn, hudBtn)));
         pageButtons.add(new ArrayList<>(java.util.Arrays.asList(
                 touchBtn, cameraStickBtn, swipeSensBtn, gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn)));
         List<Button> optionRows = new ArrayList<>(java.util.Arrays.asList(
@@ -2502,15 +2574,27 @@ public class Launcher extends Activity {
         i.putExtra("game_dir", gameDir(this).getAbsolutePath());
         i.putExtra("user_dir", userDir(this).getAbsolutePath());
         i.putExtra("save_dir", saveDir(this).getAbsolutePath());
-        i.putExtra("res_mode", currentResMode(p));
-        i.putExtra("aa_mode", aaMode(p));
-        i.putExtra("motion_blur", p.getBoolean(PREF_MOTION_BLUR, false));
-        i.putExtra("depth_of_field", p.getBoolean(PREF_DOF, false));
+        /* lowram-v1 launch overlay (issue #22): extras carry the
+         * effective values; saved prefs are never overwritten, so
+         * Off restores the exact saved settings next launch. The
+         * saved preset extra stays saved -- native applies the
+         * lowram registry column from W64_LOWRAM instead. */
+        LowRam.State lr = lowRam(this, p);
+        int[] lrPanel = panelSize(this);
+        i.putExtra("perf_lowram", lr.mode);
+        i.putExtra("perf_lowram_effective", lr.effective);
+        i.putExtra("perf_lowram_reason", lr.reason);
+        i.putExtra("res_mode", lr.effective ? LowRam.RES_MODE : currentResMode(p));
+        i.putExtra("aa_mode", lr.effective ? "off" : aaMode(p));
+        i.putExtra("motion_blur", !lr.effective && p.getBoolean(PREF_MOTION_BLUR, false));
+        i.putExtra("depth_of_field", !lr.effective && p.getBoolean(PREF_DOF, false));
         i.putExtra("gfx_preset", p.getString(PREF_PRESET, defaultPreset()));
-        i.putExtra("fps_cap", p.getInt(PREF_FPS, defaultFps()));
-        i.putExtra("winfg_x2", p.getBoolean(PREF_WINFG, false));
-        i.putExtra("upscale_mode", upscaleMode(p));
-        i.putExtra("upscale_sharpen", sharpenMode(p));
+        i.putExtra("fps_cap", lr.effective ? LowRam.FPS_CAP : p.getInt(PREF_FPS, defaultFps()));
+        i.putExtra("winfg_x2", !lr.effective && p.getBoolean(PREF_WINFG, false));
+        i.putExtra("upscale_mode", lr.effective
+                ? (lrPanel[0] <= 1920 ? "sgsr1" : "off") : upscaleMode(p));
+        i.putExtra("upscale_sharpen", lr.effective && lrPanel[0] <= 1920
+                ? "low" : sharpenMode(p));
         i.putExtra("game_lang", gameLang(p));
         i.putExtra("pad_popup", p.getBoolean(PREF_PAD_POPUP, true));
         i.putExtra("hud_on", p.getBoolean(PREF_HUD, true));
@@ -2526,6 +2610,7 @@ public class Launcher extends Activity {
         g925Stage(userDir(this), "launcher-start-game",
                 "res=" + p.getString(PREF_RES, defaultRes())
                 + " preset=" + p.getString(PREF_PRESET, defaultPreset())
+                + " lowram=" + lr.mode + "/" + (lr.effective ? 1 : 0) + "/" + lr.reason
                 + " fps=" + p.getInt(PREF_FPS, defaultFps())
                 + " driver=" + (cd != null ? "custom name=" + cd.name
                         : p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto")));
