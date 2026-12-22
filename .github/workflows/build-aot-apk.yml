@@ -197,10 +197,6 @@ jobs:
           grep -m1 -F "core-only-v1" /tmp/libmain.strings
           grep -m1 -F "fix=fix-v1" /tmp/libmain.strings
           grep -m1 -F '[dxgi] present-diag-v1 %s actual' /tmp/libmain.strings
-          grep -m1 -F 'present-diag-v1 armed backend=' /tmp/libmain.strings
-          grep -m1 -F 'present-diag-v1 armed backend=' /tmp/libmain19.strings
-          grep -m1 -F '[freeze] present-diag-v1 real-presents=' /tmp/libmain.strings
-          grep -m1 -F '[freeze] present-diag-v1 real-presents=' /tmp/libmain19.strings
           grep -m1 -F '[wait] fix-v1 NULL-handle' /tmp/libmain.strings
           grep -m1 -F "FROZEN in game" /tmp/libmain.strings
           grep -m1 -F 'remote-storage-snapshot-v1' /tmp/libmain.strings
@@ -319,6 +315,10 @@ jobs:
           grep -m1 -F '[lowram-v1] lowram=' /tmp/libmain.strings
           grep -m1 -F '[lowram-v1] lowram=' /tmp/libmain19.strings
           grep -m1 -F 'perf_lowram' /tmp/dex.strings
+          grep -m1 -F 'present-diag-v1 armed backend=' /tmp/libmain.strings
+          grep -m1 -F 'present-diag-v1 armed backend=' /tmp/libmain19.strings
+          grep -m1 -F '[freeze] present-diag-v1 real-presents=' /tmp/libmain.strings
+          grep -m1 -F '[freeze] present-diag-v1 real-presents=' /tmp/libmain19.strings
           ! grep -q -F 'wrote rottr_config.ini' /tmp/libmain.strings
           ! grep -q -F 'wrote rottr_config.ini' /tmp/libmain19.strings
           grep -m1 -F 'stretch-off-v1-opt-in' /tmp/libmain19.strings
