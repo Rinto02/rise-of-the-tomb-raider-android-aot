@@ -127,8 +127,137 @@ static void g925_maps_dump(const char *what, uintptr_t addr)
     if (!found) w64_log("[g925-diag-v2] maps %s=%#zx past-last-mapping", what, addr);
     fclose(f);
 }
+
+/* g925-diag-v3 (issue #11, diagnostic + experimental fault-skip, NOT a fix).
+ * v2 log decoded: guest_fn=0x14033e5a0, host insns around the fault are
+ *   DMB; AND x1,x5,#0xffffffff; ADD x1,x1,x15; STR x1,[x9,x15]; DMB; B
+ * i.e. the unaligned slow path of a TSO store implementing the guest
+ * relocation fixup *(u64 *)(base + (u32)off) = base + (u32)val, with
+ * base=x15 (the 0x900-byte memcpy dst), off32=x9=0xc2be6ae7 and
+ * val32=x5=0xf79e7aff -- both garbage, identical on every launch and on
+ * System and PanVK drivers. A plain STR faults on that read-only mapping
+ * with or without TSO fences, so a TSO-mode variant cannot decide this;
+ * the missing evidence is the guest code and the blob/table bytes.
+ * v3 therefore, on the first exact-pattern fault, dumps guest code +
+ * blob/struct buffers (bounded, maps-checked), then skips only that one
+ * store (pc+=4, entry left unrelocated) and resumes, at most 64 times.
+ * If the entry is dead the game proceeds past first Present (next
+ * blocker / menu is then the result); if it is live, the next crash
+ * names its consumer. Either outcome plus the dump decides the fix. */
+#define G925V3_GUEST_FN 0x14033e5a0ull
+#define G925V3_MAX_SKIPS 64
+static int g_g925v3_skips;
+static int g_g925v3_dumped;
+
+static int g925v3_readable(uintptr_t addr, size_t len)
+{
+    if (!addr || len > 0x10000) return 0;
+    FILE *f = fopen("/proc/self/maps", "r");
+    if (!f) return 0;
+    char line[512];
+    int ok = 0;
+    while (fgets(line, sizeof line, f)) {
+        unsigned long long lo = 0, hi = 0;
+        char perms[8] = "";
+        if (sscanf(line, "%llx-%llx %7s", &lo, &hi, perms) != 3) continue;
+        if (addr >= (uintptr_t)lo && addr + len >= addr &&
+            addr + len <= (uintptr_t)hi) {
+            ok = perms[0] == 'r';
+            break;
+        }
+        if ((uintptr_t)lo > addr) break;
+    }
+    fclose(f);
+    return ok;
+}
+
+static void g925v3_hexdump(const char *tag, uintptr_t addr, size_t len)
+{
+    if (!g925v3_readable(addr, len)) {
+        w64_log("[g925-diag-v3] mem %s=%#zx len=%#zx not-readable", tag, addr, len);
+        return;
+    }
+    const uint8_t *b = (const uint8_t *)addr;
+    for (size_t off = 0; off < len; off += 32) {
+        char hex[32 * 3 + 1];
+        int pos = 0;
+        size_t n = len - off < 32 ? len - off : 32;
+        for (size_t i = 0; i < n; i++)
+            pos += snprintf(hex + pos, sizeof hex - (size_t)pos, "%02x ", b[off + i]);
+        w64_log("[g925-diag-v3] mem %s+%#zx: %s", tag, off, hex);
+    }
+}
+
+#if defined(__aarch64__)
+static void g925v3_dump(uint64_t gva, const mcontext_t *mc)
+{
+    if (g_g925v3_dumped) return;
+    g_g925v3_dumped = 1;   /* set first: a fault inside the dump must not loop */
+    w64_log("[g925-diag-v3] dump begin guest_fn=%#llx base-x15=%#llx struct-x2=%#llx off32-x9=%#llx val32-x5=%#llx presents=%lu",
+            (unsigned long long)gva, (unsigned long long)mc->regs[15],
+            (unsigned long long)mc->regs[2], (unsigned long long)mc->regs[9],
+            (unsigned long long)mc->regs[5], hp_present_count());
+    g925v3_hexdump("guest-code-fn", (uintptr_t)gva, 0x140);
+#ifdef W64_LAZY_JIT
+    { void w64_jit_sync_fault(CPU *c); if (w64_teb) w64_jit_sync_fault(w64_cpu()); }
+#endif
+    if (w64_teb) {
+        CPU *c = w64_cpu();
+        /* Entry-state regs: SeCpu syncs only at dispatch boundaries, so
+         * these are the args/callee-saved state at guest-fn entry, not
+         * loop state. Host x-regs above are the loop state. */
+        w64_log("[g925-diag-v3] entry-state rip=%#llx rsp=%#llx rax=%#llx rcx=%#llx rdx=%#llx rsi=%#llx rdi=%#llx rbx=%#llx rbp=%#llx r8=%#llx r9=%#llx r12=%#llx r13=%#llx r14=%#llx r15=%#llx",
+                (unsigned long long)c->rip, (unsigned long long)c->rsp,
+                (unsigned long long)c->rax, (unsigned long long)c->rcx,
+                (unsigned long long)c->rdx, (unsigned long long)c->rsi,
+                (unsigned long long)c->rdi, (unsigned long long)c->rbx,
+                (unsigned long long)c->rbp, (unsigned long long)c->r8,
+                (unsigned long long)c->r9, (unsigned long long)c->r12,
+                (unsigned long long)c->r13, (unsigned long long)c->r14,
+                (unsigned long long)c->r15);
+        if (c->rip >= gva && c->rip < gva + 0x1000)
+            g925v3_hexdump("guest-code-rip-32", (uintptr_t)(c->rip - 0x20), 0xa0);
+        g925v3_hexdump("entry-rcx", (uintptr_t)c->rcx, 0x100);
+        g925v3_hexdump("entry-r13-src", (uintptr_t)c->r13, 0x100);
+        g925v3_hexdump("entry-rsp", (uintptr_t)c->rsp, 0x80);
+    }
+    g925v3_hexdump("blob-base-x15", (uintptr_t)mc->regs[15], 0x900);
+    g925v3_hexdump("struct-x2", (uintptr_t)mc->regs[2], 0x100);
+    w64_log("[g925-diag-v3] dump end skips-so-far=%d", g_g925v3_skips);
+}
+#endif
+
 static void on_fault(int sig, siginfo_t *si, void *uc)
 {
+#if defined(__aarch64__) && defined(W64_LAZY_JIT)
+    /* g925-diag-v3 fault-skip: exact pattern only, checked before the
+     * crash marker so a resumed launch never reads as crashed. */
+    if (sig == SIGSEGV && uc && si && si->si_addr) {
+        mcontext_t *mc = &((ucontext_t *)uc)->uc_mcontext;
+        extern uint64_t w64_jit_lookup_host_pc(size_t host_pc, size_t *off_out);
+        size_t goff3 = 0;
+        uint64_t gva3 = w64_jit_lookup_host_pc((size_t)(uintptr_t)mc->pc, &goff3);
+        const uint32_t *ip = (const uint32_t *)(uintptr_t)mc->pc;
+        if (gva3 == G925V3_GUEST_FN && !(mc->pc & 3) &&
+            ip[0] == 0xf82f6921u /* STR x1,[x9,x15] */ &&
+            ip[1] == 0xd5033bbfu /* DMB ISH */ &&
+            (uintptr_t)si->si_addr == (uintptr_t)(mc->regs[9] + mc->regs[15]) &&
+            mc->regs[9] > 0x100000 && mc->regs[9] <= 0xffffffffull &&
+            g_g925v3_skips < G925V3_MAX_SKIPS) {
+            extern void w64_log_set_force(int); w64_log_set_force(1);
+            g925v3_dump(gva3, mc);
+            g_g925v3_skips++;
+            w64_log("[g925-diag-v3] fault-skip #%d guest_fn=%#llx host_off=%#zx STR x1,[x9,x15] base=%#llx off32=%#llx val32=%#llx addr=%p presents=%lu entry-left-unrelocated experimental-not-a-fix",
+                    g_g925v3_skips, (unsigned long long)gva3, goff3,
+                    (unsigned long long)mc->regs[15],
+                    (unsigned long long)mc->regs[9],
+                    (unsigned long long)mc->regs[5], si->si_addr,
+                    hp_present_count());
+            mc->pc += 4;
+            return;
+        }
+    }
+#endif
     crash_marker_write(sig);   /* async-safe part first, whatever happens below */
     void *hpc = NULL;
     unsigned long long lr = 0, sp = 0;
@@ -188,6 +317,10 @@ static void on_fault(int sig, siginfo_t *si, void *uc)
       }
 #endif
     }
+#if defined(__aarch64__)
+    if (gva == G925V3_GUEST_FN && uc)
+        g925v3_dump(gva, &((ucontext_t *)uc)->uc_mcontext);
+#endif
 #ifdef W64_LAZY_JIT
     { void w64_jit_sync_fault(CPU *c); if (w64_teb) w64_jit_sync_fault(w64_cpu()); }
 #endif
@@ -221,6 +354,8 @@ static int g_rc = -1;
 static void *game_thread(void *arg)
 {
     (void)arg;
+    w64_g925_stage_detail("g925-diag-v3-armed",
+        "guest_fn=0x14033e5a0 dump=guest-code+blob fault-skip=bounded-64 experimental-not-a-fix");
     w64_g925_stage("game-thread-start");
     if (w64_load(w64_gamedir)) { w64_g925_stage("w64-load-failed"); w64_log("[android] cannot load the game from %s", w64_gamedir); g_rc = 2; return NULL; }
     w64_g925_stage("w64-load-returned");

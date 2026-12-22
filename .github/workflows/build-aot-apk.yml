@@ -301,6 +301,14 @@ jobs:
           grep -m1 -F '[g925-diag-v2] presents=%lu pagesize=%ld' /tmp/libmain19.strings
           grep -m1 -F '[g925-op] g925-diag-v2 phase=begin' /tmp/libmain.strings
           grep -m1 -F '[g925-op] g925-diag-v2 phase=begin' /tmp/libmain19.strings
+          # g925-diag-v3 (issue #11): guest-code/blob dump + bounded
+          # fault-skip of the exact relocation store, both libraries.
+          grep -m1 -F '[g925-diag-v3] fault-skip #%d' /tmp/libmain.strings
+          grep -m1 -F '[g925-diag-v3] fault-skip #%d' /tmp/libmain19.strings
+          grep -m1 -F 'g925-diag-v3-armed' /tmp/libmain.strings
+          grep -m1 -F 'g925-diag-v3-armed' /tmp/libmain19.strings
+          grep -m1 -F '[g925-diag-v3] dump begin' /tmp/libmain.strings
+          grep -m1 -F '[g925-diag-v3] dump begin' /tmp/libmain19.strings
           # winfg-proof-v1 (S24 Ultra System): sparse gate/ACTIVE proof +
           # R32F luma-nearest fallback in BOTH game libraries.
           for s in /tmp/libmain.strings /tmp/libmain19.strings; do
