@@ -331,36 +331,50 @@ static void w64_native_call_inner(CPU *c, uint64_t fn)
      * per session), requested desc AND the chain's own GetDesc after the
      * call. Log only: no clamp, no desc edit. */
     case NK_CREATE_SC: {        /* (this, device, DXGI_SWAP_CHAIN_DESC*, out) */
+        /* present-diag-v1 (issue #21): sequence every chain creation so a
+         * recreation after Present #1 is countable in the log. */
+        static unsigned pd_sc_seq;
+        unsigned pd_seq = __atomic_add_fetch(&pd_sc_seq, 1, __ATOMIC_RELAXED);
         void **out = (void **)AP(3);
-        w64_log_always("[dxgi] CreateSwapChain req %ux%u fmt %u, %u buffers, effect %u, flags %#x, windowed %u, hwnd %#llx",
-                rd32(A(2)), rd32(A(2) + 4), rd32(A(2) + 16), rd32(A(2) + 40), rd32(A(2) + 64), rd32(A(2) + 68), rd32(A(2) + 56),
+        w64_log_always("[dxgi] present-diag-v1 CreateSwapChain #%u req %ux%u fmt %u, %u buffers, effect %u, flags %#x, windowed %u, hwnd %#llx",
+                pd_seq, rd32(A(2)), rd32(A(2) + 4), rd32(A(2) + 16), rd32(A(2) + 40), rd32(A(2) + 64), rd32(A(2) + 68), rd32(A(2) + 56),
                 (unsigned long long)rd64(A(2) + 48));
         w64_g925_stage("dxgi-create-swapchain-begin");
         c->rax = ((ncall_t)(uintptr_t)fn)(A(0), A(1), A(2), A(3), A(4), A(5), A(6), A(7), A(8), A(9), A(10), A(11), A(12), A(13));
         { char d[64]; snprintf(d, sizeof d, "hr=%#x", (uint32_t)c->rax);
           w64_g925_stage_detail("dxgi-create-swapchain-done", d); }
-        w64_log_always("[dxgi] CreateSwapChain -> %#x", (uint32_t)c->rax);
+        w64_log_always("[dxgi] present-diag-v1 CreateSwapChain #%u -> %#x sc=%p", pd_seq, (uint32_t)c->rax, out ? *out : NULL);
         if ((int32_t)c->rax >= 0 && out && *out) hp_swapchain_desc_log(*out, "CreateSwapChain");
         break;
     }
     case NK_CREATE_SC_HWND: {   /* (this, device, hwnd, DXGI_SWAP_CHAIN_DESC1*, fullscreen desc*, output, out) */
+        static unsigned pd_sch_seq;
+        unsigned pd_seq = __atomic_add_fetch(&pd_sch_seq, 1, __ATOMIC_RELAXED);
         void **out = (void **)AP(6);
-        w64_log_always("[dxgi] CreateSwapChainForHwnd %#llx: req %ux%u fmt %u, %u buffers, scaling %u, effect %u, flags %#x, fullscreen desc %s windowed %u",
-                (unsigned long long)A(2), rd32(A(3)), rd32(A(3) + 4), rd32(A(3) + 8), rd32(A(3) + 24), rd32(A(3) + 28),
+        w64_log_always("[dxgi] present-diag-v1 CreateSwapChainForHwnd #%u %#llx: req %ux%u fmt %u, %u buffers, scaling %u, effect %u, flags %#x, fullscreen desc %s windowed %u",
+                pd_seq, (unsigned long long)A(2), rd32(A(3)), rd32(A(3) + 4), rd32(A(3) + 8), rd32(A(3) + 24), rd32(A(3) + 28),
                 rd32(A(3) + 32), rd32(A(3) + 40), A(4) ? "yes" : "no", A(4) ? rd32(A(4) + 16) : 1);
         w64_g925_stage("dxgi-create-swapchain-for-hwnd-begin");
         c->rax = ((ncall_t)(uintptr_t)fn)(A(0), A(1), A(2), A(3), A(4), A(5), A(6), A(7), A(8), A(9), A(10), A(11), A(12), A(13));
         { char d[64]; snprintf(d, sizeof d, "hr=%#x", (uint32_t)c->rax);
           w64_g925_stage_detail("dxgi-create-swapchain-for-hwnd-done", d); }
-        w64_log_always("[dxgi] CreateSwapChainForHwnd -> %#x", (uint32_t)c->rax);
+        w64_log_always("[dxgi] present-diag-v1 CreateSwapChainForHwnd #%u -> %#x sc=%p", pd_seq, (uint32_t)c->rax, out ? *out : NULL);
         if ((int32_t)c->rax >= 0 && out && *out) hp_swapchain_desc_log(*out, "CreateSwapChainForHwnd");
         break;
     }
     case NK_RESIZE_BUFFERS: {   /* (this, count, w, h, fmt, flags) */
+        /* present-diag-v1 (issue #21): was w64_log_error = gated off in
+         * release, so a ResizeBuffers after Present #1 (or its failure)
+         * never reached an exported log. Always emitted, sequenced and
+         * timed; a handful per session. Enter without exit = blocked
+         * inside ResizeBuffers itself. */
+        static unsigned pd_rb_seq;
+        unsigned pd_seq = __atomic_add_fetch(&pd_rb_seq, 1, __ATOMIC_RELAXED);
         void *self = AP(0);
-        w64_log_error("[dxgi] ResizeBuffers req (%u, %ux%u, fmt %u, flags %#x)", AU(1), AU(2), AU(3), AU(4), AU(5));
+        w64_log_always("[dxgi] present-diag-v1 ResizeBuffers #%u enter sc=%p req (%u, %ux%u, fmt %u, flags %#x)", pd_seq, self, AU(1), AU(2), AU(3), AU(4), AU(5));
+        uint64_t pd_t0 = w64_now_ns();
         c->rax = ((ncall_t)(uintptr_t)fn)(A(0), A(1), A(2), A(3), A(4), A(5), A(6), A(7), A(8), A(9), A(10), A(11), A(12), A(13));
-        w64_log_error("[dxgi] ResizeBuffers -> %#x", (uint32_t)c->rax);
+        w64_log_always("[dxgi] present-diag-v1 ResizeBuffers #%u exit -> %#x %.2fms", pd_seq, (uint32_t)c->rax, (w64_now_ns() - pd_t0) / 1e6);
         hp_swapchain_desc_log(self, "ResizeBuffers");
         break;
     }

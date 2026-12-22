@@ -32,6 +32,10 @@ static FILE *g_logf;
 static int g_log_verbose = -1; /* -1 unset, 0 off (default), 1 W64_LOG=1 */
 static int g_log_force; /* set by fatal/crash paths so backtraces survive */
 __attribute__((weak)) unsigned long hp_present_count(void);
+/* present-diag-v1 (issue #21): real (non-TEST) presents + snapshot, from
+ * gfx/hp_d3d11.cpp. Weak so host/test links without the gfx layer work. */
+__attribute__((weak)) unsigned long hp_real_present_count(void);
+__attribute__((weak)) void hp_present_diag_snapshot(unsigned long *, unsigned long *, uint32_t *, int64_t *);
 
 /* fix-v1: dispatch() asked hp_present_count() (weak-symbol check + call +
  * atomic load) on EVERY import, forever. Latch it: once a Present happened
@@ -1274,6 +1278,15 @@ static void dump_threads(const char *why, unsigned long presents, uint64_t stall
      * busy=0 = GPU idle, the wait is a lost wake/fence, not GPU load. */
     w64_log_always("[freeze] dxvk-stage-v3 present-enter=%llu present-exit=%llu",
         g_hp_dxvk_stage[8], g_hp_dxvk_stage[11]);
+    /* present-diag-v1: last real Present index/hr/age + TEST count at the
+     * stall. test>0 and rising across dumps = guest polling occlusion;
+     * test=0, enter==exit = guest never called Present again. */
+    if (hp_present_diag_snapshot) {
+        unsigned long pd_real = 0, pd_test = 0; uint32_t pd_hr = 0; int64_t pd_age = -1;
+        hp_present_diag_snapshot(&pd_real, &pd_test, &pd_hr, &pd_age);
+        w64_log_always("[freeze] present-diag-v1 real-presents=%lu test-presents=%lu last-present-hr=%#x last-present-age-ms=%lld",
+            pd_real, pd_test, pd_hr, (long long)pd_age);
+    }
     { static const char *kgsl_paths[3] = {
           "/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage",
           "/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq",
@@ -1343,7 +1356,12 @@ static void *watchdog(void *arg)
     unsigned long long last_nullwaits = 0;
     for (;;) {
         sleep(1);
-        unsigned long now_p = hp_present_count ? hp_present_count() : 0;
+        /* present-diag-v1: key the stall on REAL presents. hp_present_count
+         * includes DXGI_PRESENT_TEST, so a guest looping Present(TEST)
+         * after one real Present kept resetting this watchdog forever and
+         * no freeze dump was ever taken (issue #21 shape). */
+        unsigned long now_p = hp_real_present_count ? hp_real_present_count()
+                              : (hp_present_count ? hp_present_count() : 0);
         uint64_t now = w64_now_ns();
         if (w64_backgrounded()) {
             /* Present is parked in the WSI gate by design: no [load] lines,
