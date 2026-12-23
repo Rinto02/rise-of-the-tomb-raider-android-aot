@@ -121,6 +121,7 @@ public class RottrActivity extends SDLActivity {
     private LinearLayout bootOverlay;
     private TextView bootTitleView, bootSubView;
     private final long bootStartMs = System.currentTimeMillis();
+    private boolean driverGuardCleared;
     private final Handler bootHandler = new Handler(Looper.getMainLooper());
     private final Runnable bootPoll = new Runnable() {
         @Override public void run() {
@@ -128,15 +129,23 @@ public class RottrActivity extends SDLActivity {
             long[] st = null;
             try { st = nativeBootStats(); } catch (Throwable ignored) { }
             if (st != null && st.length >= 3) {
-                if (st[2] > 0) {
-                    // driver-guard-v1 (issue #24): first Present
-                    // reached, so a custom driver is proven to
-                    // start; clear its pending marker.
-                    String u = getIntent() != null
-                            ? getIntent().getStringExtra("user_dir") : null;
-                    Launcher.clearDriverGuardMarker(u != null
-                            ? new File(u) : Launcher.userDir(RottrActivity.this));
-                    bootOverlay.setVisibility(View.GONE);
+                if (st[2] > 0) bootOverlay.setVisibility(View.GONE);
+                if (st[2] >= 240) {
+                    // driver-guard-v2 (issue #24): CI #80 cleared the
+                    // marker on the FIRST Present, so a custom driver
+                    // that presented once then crashed in loading
+                    // never tripped the guard. Require sustained
+                    // presenting (240 frames) before clearing.
+                    if (!driverGuardCleared) {
+                        driverGuardCleared = true;
+                        String u = getIntent() != null
+                                ? getIntent().getStringExtra("user_dir") : null;
+                        File ud = u != null ? new File(u)
+                                : Launcher.userDir(RottrActivity.this);
+                        Launcher.clearDriverGuardMarker(ud);
+                        Launcher.g925Stage(ud, "driver-guard-v2",
+                                "cleared=1 presents=" + st[2]);
+                    }
                     return;
                 }
                 long comp = st[0], cached = st[1];
@@ -942,7 +951,8 @@ public class RottrActivity extends SDLActivity {
                 + " effective=" + (lowRam.effective ? 1 : 0)
                 + " reason=" + lowRam.reason
                 + " preset=" + (lowRam.effective ? "lowram-column" : preset)
-                + " checker-ab-v1 ab=" + lowRamAb
+                + " checker-ab-v1 lowram-render-v2 ab=" + lowRamAb
+                + " ab-desc=\"" + LowRam.abDescription(lowRamAb) + "\""
                 + " res=" + resMode + " render=" + rs[0] + "x" + rs[1]
                 + " aa=" + aa + " cap=" + fpsCap
                 + " winfg=" + (winfg ? "x2" : "off")
@@ -1012,6 +1022,29 @@ public class RottrActivity extends SDLActivity {
         if (hasFocus) refreshTouchVisibility("focus-gained");
         rumbleFocused = hasFocus;          // rumble-v3
         if (!hasFocus) stopRumble();
+    }
+
+    /* crash-diag-v1 (issue #24): memory-pressure callbacks are the
+     * Java-side warning before an LMK kill in heavy sequences
+     * (escape/collapse). Default-on, sparse (system-driven only). */
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        try {
+            android.app.ActivityManager am = (android.app.ActivityManager)
+                    getSystemService(ACTIVITY_SERVICE);
+            String mem = "";
+            if (am != null) {
+                android.app.ActivityManager.MemoryInfo mi =
+                        new android.app.ActivityManager.MemoryInfo();
+                am.getMemoryInfo(mi);
+                mem = " avail-mb=" + (mi.availMem >> 20)
+                        + " threshold-mb=" + (mi.threshold >> 20)
+                        + " low=" + (mi.lowMemory ? 1 : 0);
+            }
+            String u = getIntent() != null ? getIntent().getStringExtra("user_dir") : null;
+            Launcher.g925Stage(u != null ? new File(u) : Launcher.userDir(this),
+                    "crash-diag-v1", "trim-memory level=" + level + mem);
+        } catch (Throwable ignored) { }
     }
 
     @Override protected void onDestroy() {

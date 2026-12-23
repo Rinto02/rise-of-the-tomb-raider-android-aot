@@ -37,7 +37,7 @@ static void setSummary(const char* fmt, const char* a, const char* b = "", const
 }
 
 #ifdef ROTTR_ADRENOTOOLS
-/* driver-guard-v1 (issue #24): for a CUSTOM driver the probe also
+/* driver-guard-v2 (issue #24): for a CUSTOM driver the probe also
  * creates a logical device (first graphics queue, no extensions).
  * The old probe stopped at instance+enumerate, so a driver that
  * enumerates but fails device creation (the reporter's
@@ -262,7 +262,7 @@ extern "C" void rottrLoadCustomVulkanDriver(const char* tempDir) {
             dxvkAndroidSetInstanceProcAddr(fn);
             if (isCustom) {
                 std::string full = drvDir + drvLib;
-                setSummary("Vulkan driver: Custom '%s' (%s, gpu='%s') driver-guard-v1 probe-device=ok",
+                setSummary("Vulkan driver: Custom '%s' (%s, gpu='%s') driver-guard-v2 probe-device=ok",
                     (extName && *extName) ? extName : drvLib.c_str(),
                     full.c_str(), detectedGpu.c_str());
             } else {
@@ -271,7 +271,7 @@ extern "C" void rottrLoadCustomVulkanDriver(const char* tempDir) {
             }
         } else {
             dlclose(h);
-            setSummary("Vulkan driver: System fallback (driver-guard-v1 probe failed adapters/device for %s, gpu='%s')", drvLib.c_str(), detectedGpu.c_str());
+            setSummary("Vulkan driver: System fallback (driver-guard-v2 probe failed adapters/device for %s, gpu='%s')", drvLib.c_str(), detectedGpu.c_str());
         }
     } else {
         setSummary("Vulkan driver: System fallback (adrenotools failed for %s, gpu='%s')", drvLib.c_str(), detectedGpu.c_str());

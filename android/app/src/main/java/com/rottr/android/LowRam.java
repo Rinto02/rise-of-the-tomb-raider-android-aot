@@ -44,8 +44,15 @@ final class LowRam {
     static final String AB_FILT2X = "vram2048-filt2x";
     static final String AB_TEXMED = "vram2048-texmed";
     static final String AB_RENDER640 = "vram2048-640";
+    /* lowram-render-v2 (issue #24, CI #80 follow-up): A/B both clean
+     * at ~6 FPS GPU-bound, so the VRAM hypothesis is unproven and
+     * the useful lever is fewer pixels. 576/512-wide profiles are
+     * genuinely applied as the launch overlay (never saved), like
+     * the 640 profile the reporter could not see in the UI. */
+    static final String AB_RENDER576 = "vram2048-576";
+    static final String AB_RENDER512 = "vram2048-512";
     static final String[] AB_PROFILES = {AB_VRAM2048, AB_VRAM1024,
-            AB_FILT2X, AB_TEXMED, AB_RENDER640};
+            AB_FILT2X, AB_TEXMED, AB_RENDER640, AB_RENDER576, AB_RENDER512};
     static String normalizeAb(String ab) {
         for (String p : AB_PROFILES) if (p.equals(ab)) return ab;
         return AB_VRAM2048;
@@ -53,9 +60,32 @@ final class LowRam {
     static int abMaxDeviceMemoryMb(String ab) {
         return AB_VRAM1024.equals(normalizeAb(ab)) ? 1024 : 2048;
     }
-    /** Overlay render mode for the profile (432=768 wide, 360=640). */
+    /** Overlay render mode for the profile (432=768 wide, 360=640,
+     *  320=576, 288=512; RenderRes overlay-only modes). */
     static String abResMode(String ab) {
-        return AB_RENDER640.equals(normalizeAb(ab)) ? "360" : RES_MODE;
+        ab = normalizeAb(ab);
+        if (AB_RENDER640.equals(ab)) return "360";
+        if (AB_RENDER576.equals(ab)) return "320";
+        if (AB_RENDER512.equals(ab)) return "288";
+        return RES_MODE;
+    }
+    static int abRenderWidth(String ab) {
+        ab = normalizeAb(ab);
+        if (AB_RENDER640.equals(ab)) return 640;
+        if (AB_RENDER576.equals(ab)) return 576;
+        if (AB_RENDER512.equals(ab)) return 512;
+        return 768;
+    }
+    /** One-line plain difference vs the other profiles, for the
+     *  launcher row/status/help (issue #24 asked which profiles
+     *  actually differ under Ultra-Low RAM Auto(On)). Only applies
+     *  while Ultra-Low RAM is effective; inert otherwise. */
+    static String abDescription(String ab) {
+        ab = normalizeAb(ab);
+        if (AB_VRAM1024.equals(ab)) return "VRAM 1024 only, render 768-wide";
+        if (AB_FILT2X.equals(ab)) return "VRAM 2048, filtering 2x, render 768-wide";
+        if (AB_TEXMED.equals(ab)) return "VRAM 2048, textures Medium, render 768-wide";
+        return "VRAM 2048, render " + abRenderWidth(ab) + "-wide";
     }
     static final int COMPILER_THREADS = 2;
     static final int MAX_FRAME_LATENCY = 1;

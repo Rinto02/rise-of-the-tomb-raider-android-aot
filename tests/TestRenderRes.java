@@ -74,6 +74,13 @@ public class TestRenderRes {
         check("360".equals(RenderRes.normalizeResMode("360")), "360 kept");
         for (String m : RenderRes.resModes(2460, 1080))
             check(!"360".equals(m), "360 not offered in cycler");
+        // lowram-render-v2 overlay-only 320/288 on the reporter panel.
+        size("320", 2460, 1080, 576, 256);
+        size("288", 2460, 1080, 512, 224);
+        check("320".equals(RenderRes.normalizeResMode("320")), "320 kept");
+        check("288".equals(RenderRes.normalizeResMode("288")), "288 kept");
+        for (String m : RenderRes.resModes(2460, 1080))
+            check(!"320".equals(m) && !"288".equals(m), "320/288 not in cycler");
         // Portrait metrics and odd panels stay sane and even.
         size("h640", 1280, 2772, 1386, 640);
         for (int[] p : new int[][]{{2772, 1280}, {2400, 1080}, {1920, 1080},

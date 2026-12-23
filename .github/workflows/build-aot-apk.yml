@@ -321,9 +321,18 @@ jobs:
           grep -m1 -F 'checker-ab-v1 ab=' /tmp/libmain.strings
           grep -m1 -F 'checker-ab-v1 ab=' /tmp/libmain19.strings
           grep -m1 -F 'perf_lowram_ab' /tmp/dex.strings
-          grep -m1 -F 'driver-guard-v1' /tmp/dex.strings
-          grep -m1 -F 'driver-guard-v1 probe-device=ok' /tmp/libmain.strings
-          grep -m1 -F 'driver-guard-v1 probe-device=ok' /tmp/libmain19.strings
+          grep -m1 -F 'driver-guard-v2' /tmp/dex.strings
+          grep -m1 -F 'driver-guard-v2 probe-device=ok' /tmp/libmain.strings
+          grep -m1 -F 'driver-guard-v2 probe-device=ok' /tmp/libmain19.strings
+          # lowram-render-v2 + crash-diag-v1 (issue #24 follow-up)
+          grep -m1 -F 'lowram-render-v2' /tmp/dex.strings
+          grep -m1 -F 'lowram-render-v2' /tmp/libmain.strings
+          grep -m1 -F 'lowram-render-v2' /tmp/libmain19.strings
+          grep -m1 -F 'vram2048-576' /tmp/dex.strings
+          grep -m1 -F 'vram2048-512' /tmp/dex.strings
+          grep -m1 -F 'crash-diag-v1' /tmp/dex.strings
+          grep -m1 -F 'crash-diag-v1' /tmp/libmain.strings
+          grep -m1 -F 'crash-diag-v1' /tmp/libmain19.strings
           grep -m1 -F 'present-diag-v1 armed backend=' /tmp/libmain.strings
           grep -m1 -F 'present-diag-v1 armed backend=' /tmp/libmain19.strings
           grep -m1 -F '[freeze] present-diag-v1 real-presents=' /tmp/libmain.strings

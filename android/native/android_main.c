@@ -140,8 +140,41 @@ static void on_fault(int sig, siginfo_t *si, void *uc)
 
 void w64_shutdown(int code)
 {
-    { extern void w64_log_always(const char*, ...); w64_log_always("[gfx-proof] adreno660-v1 exit %d", code); }
+    { extern void w64_log_always(const char*, ...);
+      w64_log_always("[crash-diag-v1] guest-exit code=%d session=%s presents=%lu",
+                     code, g_session, hp_present_count());
+      w64_log_always("[gfx-proof] adreno660-v1 exit %d", code); }
     _exit(code);
+}
+
+/* crash-diag-v1 (issue #24 escape/collapse crash to launcher):
+ * default-on sparse memory heartbeat (30 s) so the exported log
+ * shows RSS + system MemAvailable + presents + last stage shortly
+ * before a death the signal handler cannot see (LMK SIGKILL).
+ * Launcher adds ApplicationExitInfo (reason/PSS/RSS) on export. */
+static long crash_diag_kb(const char *path, const char *key)
+{
+    FILE *f = fopen(path, "r");
+    if (!f) return -1;
+    char line[256]; long v = -1; size_t klen = strlen(key);
+    while (fgets(line, sizeof line, f)) {
+        if (!strncmp(line, key, klen)) { v = strtol(line + klen, NULL, 10); break; }
+    }
+    fclose(f);
+    return v;
+}
+static void *crash_diag_thread(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        sleep(30);
+        extern void w64_log_always(const char*, ...);
+        w64_log_always("[crash-diag-v1] mem rss-mb=%ld mem-available-mb=%ld presents=%lu stage=%s session=%s",
+                       crash_diag_kb("/proc/self/status", "VmRSS:") / 1024,
+                       crash_diag_kb("/proc/meminfo", "MemAvailable:") / 1024,
+                       hp_present_count(), w64_g925_last_stage(), g_session);
+    }
+    return NULL;
 }
 
 static void env_from_property(void)
@@ -833,6 +866,8 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     }
     { char d[128]; snprintf(d, sizeof d, "session=%s", g_session);
       w64_g925_stage_detail("sdl-main-enter", d); }
+    { pthread_t th; if (pthread_create(&th, NULL, crash_diag_thread, NULL) == 0)
+          pthread_detach(th); }
     /* dxvk-modern-v1: 3.2.1 has no DXVK_STATE_CACHE_PATH (that was
      * 1.9); its shader cache is DXVK_SHADER_CACHE_PATH, set by Java
      * to the versioned per-driver dxvk321 namespace. Log level info
@@ -1017,13 +1052,14 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
                 lr_conf = 1;
             }
         }
-        w64_log_always("[lowram-v1] lowram=%s effective=%d reason=%s ram=%lluMiB preset-column=%s checker-ab-v1 ab=%s maxDeviceMemory=%d compiler-threads=%d maxFrameLatency=%d chunk-mb=%s mesa-cache-max=%s conf=%s",
+        w64_log_always("[lowram-v1] lowram=%s effective=%d reason=%s ram=%lluMiB preset-column=%s checker-ab-v1 lowram-render-v2 ab=%s render=%s maxDeviceMemory=%d compiler-threads=%d maxFrameLatency=%d chunk-mb=%s mesa-cache-max=%s conf=%s",
                        getenv("W64_LOWRAM_MODE") ? getenv("W64_LOWRAM_MODE") : "auto",
                        lowram0,
                        getenv("W64_LOWRAM_REASON") ? getenv("W64_LOWRAM_REASON") : "native-direct",
                        (unsigned long long)(ram0 >> 20),
                        lowram0 ? "lowram" : "saved",
                        getenv("W64_LOWRAM_AB") ? getenv("W64_LOWRAM_AB") : "vram2048",
+                       getenv("W64_RENDER_SIZE") ? getenv("W64_RENDER_SIZE") : "panel",
                        lr_maxmem, lr_threads, lr_latency,
                        getenv("HP_DXVK_CHUNK_MB") ? getenv("HP_DXVK_CHUNK_MB") : "?",
                        lowram0 ? "128M" : "default",

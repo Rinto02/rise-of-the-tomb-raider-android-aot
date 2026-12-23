@@ -24,8 +24,8 @@
     <string name="status_save_import_failed">Save import failed: %1$s</string>
     <string name="setting_preset">Preset: %1$s</string>
     <string name="setting_lowram">Ultra-Low RAM (experimental): %1$s</string>
-    <string name="setting_lowram_ab">Low-RAM Checker A/B: %1$s</string>
-    <string name="drv_guard_fallback">Custom driver %1$s did not reach a first frame last launch, so Auto was restored. Re-select it in Graphics to retry.</string>
+    <string name="setting_lowram_ab">Low-RAM Profile (experimental): %1$s</string>
+    <string name="drv_guard_fallback">Custom driver %1$s crashed before sustained frames last launch, so Auto was restored. Press Play to boot on Auto; re-select it in Graphics only to retry.</string>
     <string name="preset_low">Low</string>
     <string name="preset_balanced">Balanced</string>
     <string name="preset_high">High</string>
@@ -121,7 +121,9 @@ Saves are always in private app storage (never SD/Android/media — media saves 
 Warning: uninstalling deletes the game copy (including Android/media) and saves. Export saves first.
 
 Config overlay and AOT cache:
-%7$s</string>
+%7$s
+
+Ultra-Low RAM / Low-RAM Profile (experimental, 4 GB phones): the profile only applies while Ultra-Low RAM is On or Auto (On); otherwise it is inert and your saved Resolution runs. While it applies, Resolution shows the overlay size that actually launches and your saved Resolution is untouched. Profiles differ in one thing only: vram1024 reports 1024 MiB VRAM (all others 2048); vram2048-filt2x raises texture filtering; vram2048-texmed raises textures to Medium; vram2048-640 / -576 / -512 lower the render width to 640 / 576 / 512 px (fewer pixels, blurrier) at VRAM 2048. A custom Vulkan driver that crashes before sustained frames is restored to Auto automatically; press Play to boot on Auto.</string>
     <string name="imp_missing_files">ROTTR.exe and .tiger data archives are missing in this folder. Select your Rise of the Tomb Raider PC installation folder.</string>
     <string name="imp_low_space">Not enough free storage: %1$.1f GB required, %2$.1f GB free.</string>
     <string name="imp_low_space_extract">Not enough free storage to extract: %1$.1f GB required, %2$.1f GB free.</string>
@@ -194,7 +196,7 @@ Community Port · Not affiliated with Square Enix or Eidos-Montréal</string>
     <string name="preview_caption">Touch layout preview: move stick, weapon chip, camera stick and action arc</string>
     <string name="label_preset">Preset</string>
     <string name="label_lowram">Ultra-Low RAM (experimental)</string>
-    <string name="label_lowram_ab">Low-RAM Checker A/B</string>
+    <string name="label_lowram_ab">Low-RAM Profile (experimental)</string>
     <string name="label_resolution">Resolution</string>
     <string name="label_aa">Anti-Aliasing</string>
     <string name="label_motion_blur">Motion Blur</string>

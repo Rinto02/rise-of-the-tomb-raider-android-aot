@@ -27,6 +27,8 @@ import java.util.List;
  *          never offered in the cycler, never saved; issue #22)
  *   360    640 px wide, height rounded to 16 (checker-ab-v1 FPS
  *          profile overlay-only, same rules; issue #24)
+ *   320    576 px wide (lowram-render-v2, same overlay-only rules)
+ *   288    512 px wide (lowram-render-v2, same overlay-only rules)
  *
  * Saved 900/1080 (the old 1600/1920-wide modes) migrate to h720/h900.
  * Modes that collapse to the same pixels on a smaller panel are
@@ -43,6 +45,8 @@ final class RenderRes {
         if ("1080".equals(mode)) return "h900";   // old 1920-wide
         if ("432".equals(mode)) return "432";     // lowram-v1 overlay-only
         if ("360".equals(mode)) return "360";     // checker-ab-v1 overlay-only
+        if ("320".equals(mode)) return "320";     // lowram-render-v2 overlay-only
+        if ("288".equals(mode)) return "288";     // lowram-render-v2 overlay-only
         for (String m : ALL) if (m.equals(mode)) return m;
         return "720";
     }
@@ -51,10 +55,10 @@ final class RenderRes {
     static int[] renderSize(String mode, int panelW, int panelH) {
         if (panelW < panelH) { int t = panelW; panelW = panelH; panelH = t; }
         mode = normalizeResMode(mode);
-        if ("360".equals(mode) || "432".equals(mode) || "540".equals(mode) || "720".equals(mode)) {
+        if ("288".equals(mode) || "320".equals(mode) || "360".equals(mode) || "432".equals(mode) || "540".equals(mode) || "720".equals(mode)) {
             // Exact pre-clarity math: fixed width, height to a multiple
             // of 16, panel untouched when it is already narrower.
-            int maxW = "360".equals(mode) ? 640 : "432".equals(mode) ? 768 : "540".equals(mode) ? 960 : 1280;
+            int maxW = "288".equals(mode) ? 512 : "320".equals(mode) ? 576 : "360".equals(mode) ? 640 : "432".equals(mode) ? 768 : "540".equals(mode) ? 960 : 1280;
             if (panelW <= maxW) return new int[]{panelW, panelH};
             int sh = Math.round((float) panelH * maxW / panelW / 16f) * 16;
             return new int[]{maxW, Math.max(16, sh)};

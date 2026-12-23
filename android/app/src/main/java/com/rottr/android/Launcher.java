@@ -156,8 +156,101 @@ public class Launcher extends Activity {
             userDir.mkdirs();
             try (FileOutputStream os = new FileOutputStream(
                     new File(userDir, DRIVER_GUARD_MARKER))) {
-                os.write((id + "\n" + name + "\n").getBytes(StandardCharsets.UTF_8));
+                // driver-guard-v2: launch time lets the visible-launcher
+                // check match this launch against ApplicationExitInfo.
+                os.write((id + "\n" + name + "\n" + System.currentTimeMillis()
+                        + "\n").getBytes(StandardCharsets.UTF_8));
+                os.flush();
+                try { os.getFD().sync(); } catch (Throwable ignored) { }
             }
+        } catch (Throwable ignored) { }
+    }
+    /* crash-diag-v1 (issue #24 escape/collapse crash): the native
+     * [CRASH] handler cannot see an LMK/OOM SIGKILL, a guest exit or
+     * a Java crash. ApplicationExitInfo (API 30+) records why the
+     * :game process last died, with PSS/RSS -- that is the missing
+     * evidence. Read-only, never throws. */
+    static String exitInfoSummary(android.content.Context ctx) {
+        if (Build.VERSION.SDK_INT < 30) return "crash-diag-v1 exit-info=unavailable-api" + Build.VERSION.SDK_INT;
+        try {
+            android.app.ActivityManager am = (android.app.ActivityManager)
+                    ctx.getSystemService(android.content.Context.ACTIVITY_SERVICE);
+            if (am == null) return "crash-diag-v1 exit-info=no-am";
+            StringBuilder sb = new StringBuilder("crash-diag-v1 exit-info");
+            int shown = 0;
+            for (android.app.ApplicationExitInfo e :
+                    am.getHistoricalProcessExitReasons(ctx.getPackageName(), 0, 8)) {
+                if (!e.getProcessName().endsWith(":game")) continue;
+                sb.append(" [reason=").append(e.getReason())
+                  .append(" status=").append(e.getStatus())
+                  .append(" pss-kb=").append(e.getPss())
+                  .append(" rss-kb=").append(e.getRss())
+                  .append(" ts=").append(e.getTimestamp())
+                  .append(" desc=").append(String.valueOf(e.getDescription())
+                          .replace('\n', ' ')).append(']');
+                if (++shown >= 3) break;
+            }
+            if (shown == 0) sb.append(" none-for-game-process");
+            return sb.toString();
+        } catch (Throwable th) {
+            return "crash-diag-v1 exit-info=error:" + th.getClass().getSimpleName();
+        }
+    }
+    /* driver-guard-v2 (issue #24): CI #80 only checked the marker in
+     * startGame, so after a custom-driver crash the launcher still
+     * showed the custom driver, no status was visible (the fallback
+     * status was set and immediately covered by the Auto launch),
+     * and exporting the log before pressing Play again showed no
+     * fallback evidence at all. Now, when the launcher becomes
+     * visible, a leftover marker matched to a recorded :game crash/
+     * kill exit at/after the marker time restores Auto immediately
+     * with a visible status. No matching exit record (API < 30, or
+     * the game may still be loading) keeps the startGame fallback. */
+    private void checkDriverGuardVisible(String where) {
+        try {
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
+            if (cd == null) return;
+            String[] lines = readDriverGuardMarker(userDir(this)).split("\n");
+            if (lines.length == 0 || !cd.id.equals(lines[0].trim())) return;
+            long markerTs = 0;
+            if (lines.length >= 3) {
+                try { markerTs = Long.parseLong(lines[2].trim()); } catch (Throwable ignored) { }
+            }
+            int reason = -1;
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.app.ActivityManager am = (android.app.ActivityManager)
+                        getSystemService(android.content.Context.ACTIVITY_SERVICE);
+                if (am != null) {
+                    for (android.app.ApplicationExitInfo e :
+                            am.getHistoricalProcessExitReasons(getPackageName(), 0, 8)) {
+                        if (!e.getProcessName().endsWith(":game")) continue;
+                        if (markerTs > 0 && e.getTimestamp() < markerTs - 5000) continue;
+                        int r = e.getReason();
+                        if (r == android.app.ApplicationExitInfo.REASON_CRASH
+                                || r == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE
+                                || r == android.app.ApplicationExitInfo.REASON_SIGNALED
+                                || r == android.app.ApplicationExitInfo.REASON_LOW_MEMORY
+                                || r == android.app.ApplicationExitInfo.REASON_ANR
+                                || r == android.app.ApplicationExitInfo.REASON_INITIALIZATION_FAILURE) {
+                            reason = r; break;
+                        }
+                    }
+                }
+            }
+            if (reason < 0) {
+                g925Stage(userDir(this), "driver-guard-v2",
+                        "pending=1 where=" + where + " name=" + cd.name
+                        + " exit-match=none fallback=on-next-play");
+                return;
+            }
+            clearDriverGuardMarker(userDir(this));
+            p.edit().putString(VulkanDriverManager.PREF_DRIVER_MODE, "auto").commit();
+            g925Stage(userDir(this), "driver-guard-v2",
+                    "fallback=auto reason=custom-exit-" + reason
+                    + " where=" + where + " name=" + cd.name);
+            updateSettingButtons();
+            showStatus(getString(R.string.drv_guard_fallback, cd.name));
         } catch (Throwable ignored) { }
     }
     static void clearDriverGuardMarker(File userDir) {
@@ -444,23 +537,33 @@ public class Launcher extends Activity {
             lowramBtn.valueSprite = null;
             lowramBtn.liveValue = true;
         }
+        int[] panel = panelSize(this);
+        LowRam.State lrUi = lowRam(this, p);
         if (lowramAbBtn != null) {
-            // checker-ab-v1: inert unless Ultra-Low RAM is effective;
-            // the value names the exact single-variable profile.
+            // checker-ab-v1 + lowram-render-v2: inert unless Ultra-Low
+            // RAM is effective; the value names the profile, what it
+            // changes, and the actual render pixels on this panel.
             String ab = lowRamAb(p);
-            lowramAbBtn.setText(getString(R.string.setting_lowram_ab, ab));
-            lowramAbBtn.valueText = ab;
+            int[] abRs = RenderRes.renderSize(LowRam.abResMode(ab), panel[0], panel[1]);
+            String abLabel = ab + " \u00b7 " + abRs[0] + "\u00d7" + abRs[1]
+                    + (lrUi.effective ? "" : " (inert)");
+            lowramAbBtn.setText(getString(R.string.setting_lowram_ab, abLabel));
+            lowramAbBtn.valueText = abLabel;
             lowramAbBtn.valueSprite = null;
             lowramAbBtn.liveValue = true;
         }
 
         // Actual render pixels for this panel, from the same RenderRes
         // the game launches with. No fictional "720p" for 1280x592.
-        int[] panel = panelSize(this);
-        String res = currentResMode(p);
+        // lowram-render-v2: while Ultra-Low RAM is effective the
+        // overlay size is what launches, so show that -- CI #80
+        // showed the saved 960x416 floor while 768x336 ran, which
+        // hid the lower profiles from the reporter (issue #24).
+        String res = lrUi.effective ? LowRam.abResMode(lowRamAb(p)) : currentResMode(p);
         int[] rs = RenderRes.renderSize(res, panel[0], panel[1]);
         String resLabel = ("native".equals(res) ? getString(R.string.res_native) + " " : "")
-                + rs[0] + "\u00d7" + rs[1];
+                + rs[0] + "\u00d7" + rs[1]
+                + (lrUi.effective ? " (Ultra-Low RAM)" : "");
         resBtn.setText(getString(R.string.setting_res, resLabel));
         resBtn.valueText = resLabel;
         resBtn.valueSprite = null;
@@ -622,6 +725,15 @@ public class Launcher extends Activity {
 
     private void cycleLowRamAb(int dir) {
         cycleStringPref(PREF_LOWRAM_AB, LowRam.AB_VRAM2048, LowRam.AB_PROFILES, dir);
+        SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+        String ab = lowRamAb(p);
+        int[] panel = panelSize(this);
+        int[] rs = RenderRes.renderSize(LowRam.abResMode(ab), panel[0], panel[1]);
+        showStatus(ab + ": " + LowRam.abDescription(ab) + ", render "
+                + rs[0] + "\u00d7" + rs[1]
+                + (lowRam(this, p).effective
+                        ? " (applies next launch; saved Resolution untouched)"
+                        : " (inert until Ultra-Low RAM is On/Auto-effective)"));
     }
 
     private void cycleRes(int dir) {
@@ -697,6 +809,16 @@ public class Launcher extends Activity {
         int idx = modes.indexOf(p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto"));
         String next = modes.get(idx < 0 ? 0 : Math.floorMod(idx + dir, modes.size()));
         p.edit().putString(VulkanDriverManager.PREF_DRIVER_MODE, next).apply();
+        // driver-guard-v2: deliberately cycling onto a custom driver
+        // is an explicit retry, so a stale pending marker for it
+        // must not eat the next Play press.
+        if (next.startsWith("custom:")) {
+            String pending = readDriverGuardMarker(userDir(this));
+            if (next.substring(7).equals(pending.split("\n")[0].trim())) {
+                clearDriverGuardMarker(userDir(this));
+                g925Stage(userDir(this), "driver-guard-v2", "retry-reselected=1");
+            }
+        }
         updateSettingButtons();
     }
 
@@ -777,7 +899,8 @@ public class Launcher extends Activity {
                   ? String.format(Locale.ROOT, "%.1fGiB", diagRam / (double) LowRam.GIB)
                   : "unknown");
         if (diagLr.effective) {
-            sb.append(" preset=lowram-column checker-ab-v1 ab=").append(diagAb)
+            sb.append(" preset=lowram-column checker-ab-v1 lowram-render-v2 ab=").append(diagAb)
+              .append(" ab-desc=\"").append(LowRam.abDescription(diagAb)).append("\"")
               .append(" res=").append(LowRam.abResMode(diagAb))
               .append(" render=").append(diagLrRs[0]).append('x').append(diagLrRs[1])
               .append(" aa=off motionblur=0 dof=0 cap=").append(LowRam.FPS_CAP)
@@ -795,6 +918,11 @@ public class Launcher extends Activity {
         if (cd != null) {
             sb.append("Custom Vulkan Driver: ").append(cd.name).append(" (").append(cd.dirPath).append('/').append(cd.libName).append(")\n");
         }
+        sb.append(exitInfoSummary(this)).append('\n');
+        String guardPending = readDriverGuardMarker(userDir(this));
+        sb.append("driver-guard-v2 pending-marker=")
+          .append(guardPending.isEmpty() ? "none" : guardPending.replace('\n', '/'))
+          .append('\n');
         String lastDiag = readSmallFile(new File(userDir(this), "last_diag.txt"));
         if (!lastDiag.isEmpty()) {
             sb.append(lastDiag).append('\n');
@@ -2493,6 +2621,7 @@ public class Launcher extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        if (play != null) checkDriverGuardVisible("launcher-resume");
         updateJitCacheButton();
         updateSettingButtons();
         if (play != null && importer == null) refresh();
@@ -2672,16 +2801,16 @@ public class Launcher extends Activity {
             String pendingId = pending.split("\n")[0].trim();
             if (cd.id.equals(pendingId)) {
                 clearDriverGuardMarker(userDir(this));
-                p.edit().putString(VulkanDriverManager.PREF_DRIVER_MODE, "auto").apply();
-                g925Stage(userDir(this), "driver-guard-v1",
-                        "fallback=auto reason=custom-no-first-present name=" + cd.name);
+                p.edit().putString(VulkanDriverManager.PREF_DRIVER_MODE, "auto").commit();
+                g925Stage(userDir(this), "driver-guard-v2",
+                        "fallback=auto reason=custom-no-sustained-present where=start-game name=" + cd.name);
                 showStatus(getString(R.string.drv_guard_fallback, cd.name));
                 updateSettingButtons();
                 cd = null;
             } else {
                 writeDriverGuardMarker(userDir(this), cd.id, cd.name);
-                g925Stage(userDir(this), "driver-guard-v1",
-                        "armed=1 name=" + cd.name);
+                g925Stage(userDir(this), "driver-guard-v2",
+                        "armed=1 clear-after-presents=240 name=" + cd.name);
             }
         }
         if (cd != null) {

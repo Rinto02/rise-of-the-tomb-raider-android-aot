@@ -51,6 +51,14 @@ public class TestLowRam {
         check(LowRam.AB_VRAM2048.equals(LowRam.normalizeAb("junk")), "ab junk -> candidate");
         check("432".equals(LowRam.abResMode(LowRam.AB_VRAM2048)), "ab res 768 wide");
         check("360".equals(LowRam.abResMode(LowRam.AB_RENDER640)), "ab res 640 wide");
+        // lowram-render-v2 (issue #24): 576/512-wide profiles.
+        check(LowRam.abMaxDeviceMemoryMb(LowRam.AB_RENDER576) == 2048, "ab 576 2048");
+        check(LowRam.abMaxDeviceMemoryMb(LowRam.AB_RENDER512) == 2048, "ab 512 2048");
+        check("320".equals(LowRam.abResMode(LowRam.AB_RENDER576)), "ab res 576 wide");
+        check("288".equals(LowRam.abResMode(LowRam.AB_RENDER512)), "ab res 512 wide");
+        check(LowRam.abRenderWidth(LowRam.AB_VRAM1024) == 768, "ab width baseline 768");
+        check(LowRam.abDescription(LowRam.AB_VRAM1024).contains("1024 only"), "ab desc 1024");
+        check(LowRam.abDescription(LowRam.AB_RENDER512).contains("512-wide"), "ab desc 512");
         check(LowRam.COMPILER_THREADS == 2, "compiler threads 2");
         check(LowRam.MAX_FRAME_LATENCY == 1, "maxFrameLatency 1");
         check(LowRam.CHUNK_MB == 16, "chunk 16 MiB");
