@@ -129,6 +129,13 @@ public class RottrActivity extends SDLActivity {
             try { st = nativeBootStats(); } catch (Throwable ignored) { }
             if (st != null && st.length >= 3) {
                 if (st[2] > 0) {
+                    // driver-guard-v1 (issue #24): first Present
+                    // reached, so a custom driver is proven to
+                    // start; clear its pending marker.
+                    String u = getIntent() != null
+                            ? getIntent().getStringExtra("user_dir") : null;
+                    Launcher.clearDriverGuardMarker(u != null
+                            ? new File(u) : Launcher.userDir(RottrActivity.this));
                     bootOverlay.setVisibility(View.GONE);
                     return;
                 }
@@ -737,6 +744,12 @@ public class RottrActivity extends SDLActivity {
         nativeSetenv("W64_LOWRAM", lowRam.effective ? "1" : "0");
         nativeSetenv("W64_LOWRAM_MODE", lowRam.mode);
         nativeSetenv("W64_LOWRAM_REASON", lowRam.reason);
+        // checker-ab-v1 (issue #24): always explicit, native reads
+        // it for the VRAM budget / texture-filtering profile.
+        String lowRamAb = (in != null && in.hasExtra("perf_lowram_ab"))
+                ? LowRam.normalizeAb(in.getStringExtra("perf_lowram_ab"))
+                : Launcher.lowRamAb(prefs);
+        nativeSetenv("W64_LOWRAM_AB", lowRamAb);
 
         /* Graphics preset & FPS cap */
         String preset = (in != null && in.hasExtra("gfx_preset")) ? in.getStringExtra("gfx_preset") : prefs.getString(Launcher.PREF_PRESET, "balanced");
@@ -891,7 +904,7 @@ public class RottrActivity extends SDLActivity {
          * equal to the panel keeps the exact old native path (no fixed
          * surface, no W64_RENDER_SIZE, SDL reports the real window). */
         String resMode = (in != null && in.hasExtra("res_mode")) ? in.getStringExtra("res_mode") : prefs.getString(Launcher.PREF_RES, "720");
-        if (lowRam.effective) resMode = LowRam.RES_MODE;
+        if (lowRam.effective) resMode = LowRam.abResMode(lowRamAb);
         int[] panel = Launcher.panelSize(this);
         int[] rs = RenderRes.renderSize(resMode, panel[0], panel[1]);
         boolean upscaling = !"off".equals(upscale);
@@ -929,11 +942,13 @@ public class RottrActivity extends SDLActivity {
                 + " effective=" + (lowRam.effective ? 1 : 0)
                 + " reason=" + lowRam.reason
                 + " preset=" + (lowRam.effective ? "lowram-column" : preset)
+                + " checker-ab-v1 ab=" + lowRamAb
                 + " res=" + resMode + " render=" + rs[0] + "x" + rs[1]
                 + " aa=" + aa + " cap=" + fpsCap
                 + " winfg=" + (winfg ? "x2" : "off")
                 + " upscale=" + upscale
-                + " maxDeviceMemory=" + (lowRam.effective ? LowRam.MAX_DEVICE_MEMORY_MB : 0)
+                + " maxDeviceMemory=" + (lowRam.effective
+                        ? LowRam.abMaxDeviceMemoryMb(lowRamAb) : 0)
                 + " compiler-threads=" + (lowRam.effective ? LowRam.COMPILER_THREADS : 0)
                 + " maxFrameLatency=" + (lowRam.effective ? LowRam.MAX_FRAME_LATENCY : 0)
                 + " chunk-mb=" + (lowRam.effective ? LowRam.CHUNK_MB : 32));

@@ -987,11 +987,20 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
                  * fatal, and the proof line below names what was
                  * written. OOM relief unproven until reporter test. */
                 if (lowram0) {
-                    lr_maxmem = 1024; lr_threads = 2; lr_latency = 1;
+                    /* checker-ab-v1 (issue #24): CI #76 reported
+                     * 1024 MiB, below the game's 2 GB-class VRAM
+                     * floor; the terrain checkerboard matches a
+                     * starved texture-streaming budget. Default
+                     * profile reports 2048 (what a non-lowram
+                     * <=8 GB phone already gets); vram1024 keeps
+                     * the exact CI #76 baseline for the A/B. */
+                    const char *ab0 = getenv("W64_LOWRAM_AB");
+                    lr_maxmem = (ab0 && !strcmp(ab0, "vram1024")) ? 1024 : 2048;
+                    lr_threads = 2; lr_latency = 1;
                     fprintf(cf,
-                        "dxgi.maxDeviceMemory = 1024\n"
+                        "dxgi.maxDeviceMemory = %d\n"
                         "dxvk.numCompilerThreads = 2\n"
-                        "dxgi.maxFrameLatency = 1\n");
+                        "dxgi.maxFrameLatency = 1\n", lr_maxmem);
                 } else if (is_panvk) {
                     lr_maxmem = 1536;
                     fprintf(cf,
@@ -1008,12 +1017,13 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
                 lr_conf = 1;
             }
         }
-        w64_log_always("[lowram-v1] lowram=%s effective=%d reason=%s ram=%lluMiB preset-column=%s maxDeviceMemory=%d compiler-threads=%d maxFrameLatency=%d chunk-mb=%s mesa-cache-max=%s conf=%s",
+        w64_log_always("[lowram-v1] lowram=%s effective=%d reason=%s ram=%lluMiB preset-column=%s checker-ab-v1 ab=%s maxDeviceMemory=%d compiler-threads=%d maxFrameLatency=%d chunk-mb=%s mesa-cache-max=%s conf=%s",
                        getenv("W64_LOWRAM_MODE") ? getenv("W64_LOWRAM_MODE") : "auto",
                        lowram0,
                        getenv("W64_LOWRAM_REASON") ? getenv("W64_LOWRAM_REASON") : "native-direct",
                        (unsigned long long)(ram0 >> 20),
                        lowram0 ? "lowram" : "saved",
+                       getenv("W64_LOWRAM_AB") ? getenv("W64_LOWRAM_AB") : "vram2048",
                        lr_maxmem, lr_threads, lr_latency,
                        getenv("HP_DXVK_CHUNK_MB") ? getenv("HP_DXVK_CHUNK_MB") : "?",
                        lowram0 ? "128M" : "default",

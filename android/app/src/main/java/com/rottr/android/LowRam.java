@@ -25,8 +25,38 @@ final class LowRam {
     /** Overlay render mode (RenderRes, overlay-only, 768 px wide). */
     static final String RES_MODE = "432";
     static final int FPS_CAP = 30;
-    /** DXVK caps written to dxvk.conf when effective (native). */
-    static final int MAX_DEVICE_MEMORY_MB = 1024;
+    /** DXVK caps written to dxvk.conf when effective (native).
+     *  checker-ab-v1 (issue #24): the CI #76 value was 1024. The
+     *  reporter's checkerboard tiles follow terrain/rock UVs (Lara,
+     *  snow foreground and UI clean), which is the game's texture
+     *  streaming placeholder shape, not AA/SGSR aliasing -- and on
+     *  his 2460-wide panel lowram upscale is already off (>1920).
+     *  1024 is below the game's 2 GB-class VRAM floor, so the
+     *  streamer budget is the prime suspect. The A/B row below
+     *  isolates it: default candidate 2048 (the same reported
+     *  budget a non-lowram <=8 GB phone already gets), CI #76
+     *  baseline 1024 one tap away, then filtering/texture/render
+     *  single-variable profiles if 2048 alone does not clear it.
+     *  Unproven until the reporter's same-scene screenshots. */
+    static final int MAX_DEVICE_MEMORY_MB = 2048;
+    static final String AB_VRAM2048 = "vram2048";
+    static final String AB_VRAM1024 = "vram1024";
+    static final String AB_FILT2X = "vram2048-filt2x";
+    static final String AB_TEXMED = "vram2048-texmed";
+    static final String AB_RENDER640 = "vram2048-640";
+    static final String[] AB_PROFILES = {AB_VRAM2048, AB_VRAM1024,
+            AB_FILT2X, AB_TEXMED, AB_RENDER640};
+    static String normalizeAb(String ab) {
+        for (String p : AB_PROFILES) if (p.equals(ab)) return ab;
+        return AB_VRAM2048;
+    }
+    static int abMaxDeviceMemoryMb(String ab) {
+        return AB_VRAM1024.equals(normalizeAb(ab)) ? 1024 : 2048;
+    }
+    /** Overlay render mode for the profile (432=768 wide, 360=640). */
+    static String abResMode(String ab) {
+        return AB_RENDER640.equals(normalizeAb(ab)) ? "360" : RES_MODE;
+    }
     static final int COMPILER_THREADS = 2;
     static final int MAX_FRAME_LATENCY = 1;
     /** DXVK 1.9 allocator chunk (HP_DXVK_CHUNK_MB), default 32. */

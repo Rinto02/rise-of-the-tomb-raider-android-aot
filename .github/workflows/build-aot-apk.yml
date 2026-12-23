@@ -315,6 +315,15 @@ jobs:
           grep -m1 -F '[lowram-v1] lowram=' /tmp/libmain.strings
           grep -m1 -F '[lowram-v1] lowram=' /tmp/libmain19.strings
           grep -m1 -F 'perf_lowram' /tmp/dex.strings
+          # checker-ab-v1 + driver-guard-v1 (issue #24): A/B profile
+          # and custom-driver guard in dex and BOTH game libraries.
+          grep -m1 -F 'checker-ab-v1 ab=' /tmp/dex.strings
+          grep -m1 -F 'checker-ab-v1 ab=' /tmp/libmain.strings
+          grep -m1 -F 'checker-ab-v1 ab=' /tmp/libmain19.strings
+          grep -m1 -F 'perf_lowram_ab' /tmp/dex.strings
+          grep -m1 -F 'driver-guard-v1' /tmp/dex.strings
+          grep -m1 -F 'driver-guard-v1 probe-device=ok' /tmp/libmain.strings
+          grep -m1 -F 'driver-guard-v1 probe-device=ok' /tmp/libmain19.strings
           grep -m1 -F 'present-diag-v1 armed backend=' /tmp/libmain.strings
           grep -m1 -F 'present-diag-v1 armed backend=' /tmp/libmain19.strings
           grep -m1 -F '[freeze] present-diag-v1 real-presents=' /tmp/libmain.strings

@@ -39,7 +39,18 @@ public class TestLowRam {
         // Overlay constants stay the documented experimental caps.
         check("432".equals(LowRam.RES_MODE), "res mode 432");
         check(LowRam.FPS_CAP == 30, "fps cap 30");
-        check(LowRam.MAX_DEVICE_MEMORY_MB == 1024, "maxDeviceMemory 1024");
+        // checker-ab-v1 (issue #24): candidate default 2048, the
+        // CI #76 baseline 1024 stays one profile away.
+        check(LowRam.MAX_DEVICE_MEMORY_MB == 2048, "maxDeviceMemory 2048");
+        check(LowRam.abMaxDeviceMemoryMb(LowRam.AB_VRAM2048) == 2048, "ab 2048");
+        check(LowRam.abMaxDeviceMemoryMb(LowRam.AB_VRAM1024) == 1024, "ab 1024 baseline");
+        check(LowRam.abMaxDeviceMemoryMb(LowRam.AB_FILT2X) == 2048, "ab filt2x 2048");
+        check(LowRam.abMaxDeviceMemoryMb(LowRam.AB_TEXMED) == 2048, "ab texmed 2048");
+        check(LowRam.abMaxDeviceMemoryMb(LowRam.AB_RENDER640) == 2048, "ab 640 2048");
+        check(LowRam.AB_VRAM2048.equals(LowRam.normalizeAb(null)), "ab null -> candidate");
+        check(LowRam.AB_VRAM2048.equals(LowRam.normalizeAb("junk")), "ab junk -> candidate");
+        check("432".equals(LowRam.abResMode(LowRam.AB_VRAM2048)), "ab res 768 wide");
+        check("360".equals(LowRam.abResMode(LowRam.AB_RENDER640)), "ab res 640 wide");
         check(LowRam.COMPILER_THREADS == 2, "compiler threads 2");
         check(LowRam.MAX_FRAME_LATENCY == 1, "maxFrameLatency 1");
         check(LowRam.CHUNK_MB == 16, "chunk 16 MiB");

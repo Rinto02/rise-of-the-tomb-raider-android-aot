@@ -124,10 +124,22 @@ void rottr_apply_gfx_preset(const char *preset, int sw, int sh)
         { "VignetteBlur",           { 0, 0, 0, 0 } },
     };
     int col = lowram ? 0 : low ? 1 : high ? 3 : 2;
+    /* checker-ab-v1 (issue #24): single-variable profiles on top
+     * of the lowram column. filt2x raises TextureFiltering
+     * Trilinear(0) -> 2x(1) (menu range proven above); texmed
+     * raises TextureQuality Low(0) -> Medium(1). Everything else
+     * in the column is untouched, and the profile name joins the
+     * marker below so switching profiles reapplies the registry
+     * instead of leaving the previous profile's values behind. */
+    const char *ab = lowram ? getenv("W64_LOWRAM_AB") : NULL;
+    if (!ab || !*ab) ab = "vram2048";
+    if (lowram && !strcmp(ab, "vram2048-filt2x")) t[1].v[0] = 1;
+    if (lowram && !strcmp(ab, "vram2048-texmed")) t[0].v[0] = 1;
     char marker[1400], want[64], have[64] = "";
     snprintf(marker, sizeof marker, "%s/.gfx_real_v1", w64_userdir);
-    snprintf(want, sizeof want, "gfx-real-v1:%s%s\n", preset,
-             lowram ? ":lowram-v1" : "");
+    snprintf(want, sizeof want, "gfx-real-v1:%s%s%s\n", preset,
+             lowram ? ":lowram-v1:checker-ab-v1:" : "",
+             lowram ? ab : "");
     FILE *mf = fopen(marker, "rb");
     if (mf) { size_t n = fread(have, 1, sizeof have - 1, mf); have[n] = 0; fclose(mf); }
     int applied = strcmp(have, want) != 0;
@@ -171,11 +183,11 @@ void rottr_apply_gfx_preset(const char *preset, int sw, int sh)
     char stale[1500];
     snprintf(stale, sizeof stale, "%s/game_overlay/rottr_config.ini", w64_userdir); unlink(stale);
     snprintf(stale, sizeof stale, "%s/.cfg_rottr_v9", w64_userdir); unlink(stale);
-    w64_log_error("[gfx] gfx-real-v1 preset=%s applied=%d gfx-clarity-v1 clarity_applied=%d aa=%s motionblur=%u dof=%u ssaa=0 render=%dx%d tex=%u filt=%u lod=%u shadow=%u soft=%u foliage=%u tess=%u grain=0 vignette=0 resmod=1000 lowram-v1 lowram=%d column=%s",
+    w64_log_error("[gfx] gfx-real-v1 preset=%s applied=%d gfx-clarity-v1 clarity_applied=%d aa=%s motionblur=%u dof=%u ssaa=0 render=%dx%d tex=%u filt=%u lod=%u shadow=%u soft=%u foliage=%u tess=%u grain=0 vignette=0 resmod=1000 lowram-v1 lowram=%d column=%s checker-ab-v1 ab=%s",
                    preset, applied, clarity_applied, aa, mb, dof, sw, sh,
                    t[0].v[col], t[1].v[col], t[2].v[col], t[3].v[col],
                    t[4].v[col], t[5].v[col], t[6].v[col],
-                   lowram, lowram ? "lowram" : preset);
+                   lowram, lowram ? "lowram" : preset, ab);
 }
 
 static void ret_zero_(CPU *c) { RET(0); }

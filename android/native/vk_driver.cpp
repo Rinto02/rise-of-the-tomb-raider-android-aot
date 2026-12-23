@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 #ifdef ROTTR_ADRENOTOOLS
 #include <adrenotools/driver.h>
 #include <vulkan/vulkan.h>
@@ -36,7 +37,18 @@ static void setSummary(const char* fmt, const char* a, const char* b = "", const
 }
 
 #ifdef ROTTR_ADRENOTOOLS
-static bool probeVulkanDriverHasAdapter(void* gipaRaw, std::string* outName = nullptr) {
+/* driver-guard-v1 (issue #24): for a CUSTOM driver the probe also
+ * creates a logical device (first graphics queue, no extensions).
+ * The old probe stopped at instance+enumerate, so a driver that
+ * enumerates but fails device creation (the reporter's
+ * turnip_mrpurple_T30-toasted crash at "AOT ready", 0 FPS) was
+ * handed to DXVK and crashed the whole launch. A clean device
+ * failure here takes the existing System fallback instead; a
+ * hard crash inside the driver is caught by the Java marker
+ * guard on the next launch. Bundled Turnip keeps the old probe:
+ * it is the proven boot path and is not re-probed deeper. */
+static bool probeVulkanDriverHasAdapter(void* gipaRaw, std::string* outName = nullptr,
+                                        bool probeDevice = false) {
     auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(gipaRaw);
     if (!gipa) return false;
     auto createInst = reinterpret_cast<PFN_vkCreateInstance>(gipa(VK_NULL_HANDLE, "vkCreateInstance"));
@@ -61,6 +73,42 @@ static bool probeVulkanDriverHasAdapter(void* gipaRaw, std::string* outName = nu
             VkPhysicalDeviceProperties props{};
             getProps(dev, &props);
             *outName = props.deviceName;
+        }
+    }
+    if (ok && probeDevice) {
+        auto getQProps = reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
+            gipa(inst, "vkGetPhysicalDeviceQueueFamilyProperties"));
+        auto createDev = reinterpret_cast<PFN_vkCreateDevice>(gipa(inst, "vkCreateDevice"));
+        auto destroyDev = reinterpret_cast<PFN_vkDestroyDevice>(gipa(inst, "vkDestroyDevice"));
+        VkPhysicalDevice dev = VK_NULL_HANDLE;
+        uint32_t one = 1;
+        ok = getQProps && createDev && destroyDev
+            && enumDevs(inst, &one, &dev) == VK_SUCCESS && dev != VK_NULL_HANDLE;
+        if (ok) {
+            uint32_t qn = 0;
+            getQProps(dev, &qn, nullptr);
+            std::vector<VkQueueFamilyProperties> qf(qn);
+            if (qn) getQProps(dev, &qn, qf.data());
+            int gfx = -1;
+            for (uint32_t i = 0; i < qn; i++)
+                if (qf[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) { gfx = (int)i; break; }
+            ok = gfx >= 0;
+            if (ok) {
+                float prio = 1.0f;
+                VkDeviceQueueCreateInfo qci{};
+                qci.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+                qci.queueFamilyIndex = (uint32_t)gfx;
+                qci.queueCount = 1;
+                qci.pQueuePriorities = &prio;
+                VkDeviceCreateInfo dci{};
+                dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+                dci.queueCreateInfoCount = 1;
+                dci.pQueueCreateInfos = &qci;
+                VkDevice vdev = VK_NULL_HANDLE;
+                ok = createDev(dev, &dci, nullptr, &vdev) == VK_SUCCESS
+                    && vdev != VK_NULL_HANDLE;
+                if (vdev) destroyDev(vdev, nullptr);
+            }
         }
     }
     if (destroyInst) destroyInst(inst, nullptr);
@@ -202,7 +250,7 @@ extern "C" void rottrLoadCustomVulkanDriver(const char* tempDir) {
     if (h) {
         void* fn = dlsym(h, "vkGetInstanceProcAddr");
         std::string devName;
-        if (fn && probeVulkanDriverHasAdapter(fn, &devName)) {
+        if (fn && probeVulkanDriverHasAdapter(fn, &devName, isCustom)) {
             std::string devLower;
             for (char c : devName) devLower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
             if (!isCustom && devLower.find("turnip") == std::string::npos) {
@@ -214,7 +262,7 @@ extern "C" void rottrLoadCustomVulkanDriver(const char* tempDir) {
             dxvkAndroidSetInstanceProcAddr(fn);
             if (isCustom) {
                 std::string full = drvDir + drvLib;
-                setSummary("Vulkan driver: Custom '%s' (%s, gpu='%s')",
+                setSummary("Vulkan driver: Custom '%s' (%s, gpu='%s') driver-guard-v1 probe-device=ok",
                     (extName && *extName) ? extName : drvLib.c_str(),
                     full.c_str(), detectedGpu.c_str());
             } else {
@@ -223,7 +271,7 @@ extern "C" void rottrLoadCustomVulkanDriver(const char* tempDir) {
             }
         } else {
             dlclose(h);
-            setSummary("Vulkan driver: System fallback (0 adapters for %s, gpu='%s')", drvLib.c_str(), detectedGpu.c_str());
+            setSummary("Vulkan driver: System fallback (driver-guard-v1 probe failed adapters/device for %s, gpu='%s')", drvLib.c_str(), detectedGpu.c_str());
         }
     } else {
         setSummary("Vulkan driver: System fallback (adrenotools failed for %s, gpu='%s')", drvLib.c_str(), detectedGpu.c_str());
