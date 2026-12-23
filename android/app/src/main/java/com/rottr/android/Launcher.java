@@ -681,6 +681,9 @@ public class Launcher extends Activity {
         sb.append("App: v").append(BuildConfig.VERSION_NAME)
           .append(" (code ").append(BuildConfig.VERSION_CODE)
           .append(hasAot ? ", ARM64 AOT-only rottrjit-v6" : ", AOT-only rottrjit-v6").append(")\n");
+        // g925-diag-v5 (issue #11 reporter branch): header build marker so
+        // an exported log proves this diagnostic APK is the one installed.
+        sb.append("[g925-diag-v5] build-marker=issue11-v5 fault-skip=both-store-forms bounded-512 experimental-not-a-fix\n");
         sb.append("Device: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
           .append(" (Android ").append(Build.VERSION.RELEASE).append(" / API ").append(Build.VERSION.SDK_INT);
         if (Build.VERSION.SDK_INT >= 31 && Build.SOC_MODEL != null && !Build.SOC_MODEL.isEmpty()) {

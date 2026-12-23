@@ -154,7 +154,14 @@ static void g925_maps_dump(const char *what, uintptr_t addr)
  * garbage entry and both store forms must be skipped to learn whether
  * the whole table is dead or a later consumer crashes. v4 skips both
  * exact forms (register relations verified, not just the opcode),
- * bounded at 512, still experimental, still not a fix. */
+ * bounded at 512, still experimental, still not a fix.
+ *
+ * g925-diag-v5: the reporter's next log (2026-12-22 16:59) still
+ * showed versionCode 1077 with only v3 markers and the identical
+ * skip-#1-then-STLR crash, i.e. the CI #78 v4 APK never ran on the
+ * device. v5 keeps the exact v4 skip logic and only adds an
+ * unmistakable build marker (diagnostic header + v5 armed/fault-skip
+ * lines) so the next log proves which APK actually ran. */
 #define G925V3_GUEST_FN 0x14033e5a0ull
 #define G925V3_MAX_SKIPS 512
 static int g_g925v3_skips;
@@ -289,6 +296,10 @@ static void on_fault(int sig, siginfo_t *si, void *uc)
                     g_g925v3_skips,
                     g925v4_form == 1 ? "unaligned-str" : "aligned-stlr",
                     hp_present_count());
+            w64_log("[g925-diag-v5] fault-skip #%d form=%s presents=%lu experimental-not-a-fix",
+                    g_g925v3_skips,
+                    g925v4_form == 1 ? "unaligned-str" : "aligned-stlr",
+                    hp_present_count());
             mc->pc += 4;
             return;
         }
@@ -390,7 +401,7 @@ static int g_rc = -1;
 static void *game_thread(void *arg)
 {
     (void)arg;
-    w64_g925_stage_detail("g925-diag-v4-armed",
+    w64_g925_stage_detail("g925-diag-v5-armed",
         "guest_fn=0x14033e5a0 dump=guest-code+blob fault-skip=bounded-512 both-store-forms experimental-not-a-fix");
     w64_g925_stage("game-thread-start");
     if (w64_load(w64_gamedir)) { w64_g925_stage("w64-load-failed"); w64_log("[android] cannot load the game from %s", w64_gamedir); g_rc = 2; return NULL; }
