@@ -322,6 +322,9 @@ jobs:
           grep -m1 -F 'checker-ab-v1 ab=' /tmp/libmain19.strings
           grep -m1 -F 'perf_lowram_ab' /tmp/dex.strings
           grep -m1 -F 'driver-guard-v2' /tmp/dex.strings
+          grep -m1 -F 'driver-guard-v3 pending-marker=' /tmp/dex.strings
+          grep -m1 -F 'driver-guard-v3' /tmp/dex.strings
+          grep -m1 -F 'lowram-render-v3' /tmp/dex.strings
           grep -m1 -F 'driver-guard-v2 probe-device=ok' /tmp/libmain.strings
           grep -m1 -F 'driver-guard-v2 probe-device=ok' /tmp/libmain19.strings
           # lowram-render-v2 + crash-diag-v1 (issue #24 follow-up)

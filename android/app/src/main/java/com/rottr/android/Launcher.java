@@ -210,7 +210,36 @@ public class Launcher extends Activity {
         try {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
             VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
-            if (cd == null) return;
+            if (cd == null) {
+                // driver-guard-v3 (issue #24 CI #81 result): the
+                // reporter had driver=auto in Launcher Settings yet
+                // the exported log still carried the custom driver's
+                // pending-marker. v2 returned here without clearing
+                // it, and cycleDriver only cleared the marker when
+                // cycling ONTO that custom driver -- so selecting
+                // Auto left the stale marker (and the old session's
+                // custom-driver lines) looking like Auto still loaded
+                // it. A marker is only meaningful while that custom
+                // driver is selected: clear it, and normalize a
+                // stale custom:<id> pref (driver removed/missing,
+                // label already showed Auto) back to auto so the
+                // launch extra can never carry it natively.
+                String mode = p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto");
+                String stale = readDriverGuardMarker(userDir(this));
+                if (!stale.isEmpty() || mode.startsWith("custom:")) {
+                    clearDriverGuardMarker(userDir(this));
+                    if (mode.startsWith("custom:")) {
+                        p.edit().putString(VulkanDriverManager.PREF_DRIVER_MODE, "auto").commit();
+                        updateSettingButtons();
+                    }
+                    g925Stage(userDir(this), "driver-guard-v3",
+                            "cleared=1 reason=stale-marker-driver-not-custom where=" + where
+                            + " driver-mode-before=" + mode
+                            + " pending-marker=" + (stale.isEmpty() ? "none"
+                                    : stale.replace('\n', '/')));
+                }
+                return;
+            }
             String[] lines = readDriverGuardMarker(userDir(this)).split("\n");
             if (lines.length == 0 || !cd.id.equals(lines[0].trim())) return;
             long markerTs = 0;
@@ -227,7 +256,15 @@ public class Launcher extends Activity {
                         if (!e.getProcessName().endsWith(":game")) continue;
                         if (markerTs > 0 && e.getTimestamp() < markerTs - 5000) continue;
                         int r = e.getReason();
-                        if (r == android.app.ApplicationExitInfo.REASON_CRASH
+                        // driver-guard-v3: reporter's custom-driver
+                        // crashes were recorded reason=1 (EXIT_SELF)
+                        // status=139/134 (128+SIGSEGV/SIGABRT), which
+                        // v2 did not match, so Auto was never restored
+                        // visibly. A signal-status self exit at/after
+                        // the marker is the same crash evidence.
+                        if ((r == android.app.ApplicationExitInfo.REASON_EXIT_SELF
+                                && e.getStatus() >= 128)
+                                || r == android.app.ApplicationExitInfo.REASON_CRASH
                                 || r == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE
                                 || r == android.app.ApplicationExitInfo.REASON_SIGNALED
                                 || r == android.app.ApplicationExitInfo.REASON_LOW_MEMORY
@@ -246,7 +283,7 @@ public class Launcher extends Activity {
             }
             clearDriverGuardMarker(userDir(this));
             p.edit().putString(VulkanDriverManager.PREF_DRIVER_MODE, "auto").commit();
-            g925Stage(userDir(this), "driver-guard-v2",
+            g925Stage(userDir(this), "driver-guard-v3",
                     "fallback=auto reason=custom-exit-" + reason
                     + " where=" + where + " name=" + cd.name);
             updateSettingButtons();
@@ -809,6 +846,19 @@ public class Launcher extends Activity {
         int idx = modes.indexOf(p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto"));
         String next = modes.get(idx < 0 ? 0 : Math.floorMod(idx + dir, modes.size()));
         p.edit().putString(VulkanDriverManager.PREF_DRIVER_MODE, next).apply();
+        // driver-guard-v3 (issue #24): selecting Auto/Turnip/System
+        // must actually retire a custom driver's pending marker;
+        // v2 only cleared it when cycling onto that custom driver,
+        // so driver=auto still exported the stale custom marker.
+        if (!next.startsWith("custom:")) {
+            String pending = readDriverGuardMarker(userDir(this));
+            if (!pending.isEmpty()) {
+                clearDriverGuardMarker(userDir(this));
+                g925Stage(userDir(this), "driver-guard-v3",
+                        "cleared=1 reason=selected-" + next
+                        + " pending-marker=" + pending.replace('\n', '/'));
+            }
+        }
         // driver-guard-v2: deliberately cycling onto a custom driver
         // is an explicit retry, so a stale pending marker for it
         // must not eat the next Play press.
@@ -920,7 +970,7 @@ public class Launcher extends Activity {
         }
         sb.append(exitInfoSummary(this)).append('\n');
         String guardPending = readDriverGuardMarker(userDir(this));
-        sb.append("driver-guard-v2 pending-marker=")
+        sb.append("driver-guard-v3 pending-marker=")
           .append(guardPending.isEmpty() ? "none" : guardPending.replace('\n', '/'))
           .append('\n');
         String lastDiag = readSmallFile(new File(userDir(this), "last_diag.txt"));
@@ -2220,6 +2270,7 @@ public class Launcher extends Activity {
             VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
             if (cd != null) {
                 VulkanDriverManager.remove(this, cd.id);
+                clearDriverGuardMarker(userDir(this)); // driver-guard-v3
                 p.edit().putString(VulkanDriverManager.PREF_DRIVER_MODE, "auto").apply();
                 updateSettingButtons();
                 showStatus(R.string.drv_removed);
@@ -2794,6 +2845,26 @@ public class Launcher extends Activity {
         i.putExtra("pad_popup", p.getBoolean(PREF_PAD_POPUP, true));
         i.putExtra("hud_on", p.getBoolean(PREF_HUD, true));
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
+        if (cd == null) {
+            // driver-guard-v3 (issue #24): Auto/Turnip/System launch
+            // must not carry a stale custom pending marker into the
+            // log, and a stale custom:<id> pref (missing driver)
+            // must never reach RottrActivity/native as the mode.
+            String mode = p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto");
+            String stale = readDriverGuardMarker(userDir(this));
+            if (!stale.isEmpty() || mode.startsWith("custom:")) {
+                clearDriverGuardMarker(userDir(this));
+                if (mode.startsWith("custom:")) {
+                    p.edit().putString(VulkanDriverManager.PREF_DRIVER_MODE, "auto").commit();
+                    updateSettingButtons();
+                }
+                g925Stage(userDir(this), "driver-guard-v3",
+                        "cleared=1 reason=start-game-driver-not-custom"
+                        + " driver-mode-before=" + mode
+                        + " pending-marker=" + (stale.isEmpty() ? "none"
+                                : stale.replace('\n', '/')));
+            }
+        }
         // driver-guard-v1 (issue #24): a leftover marker for this
         // exact driver means its last launch never presented.
         if (cd != null) {
@@ -2825,7 +2896,12 @@ public class Launcher extends Activity {
                 "res=" + p.getString(PREF_RES, defaultRes())
                 + " preset=" + p.getString(PREF_PRESET, defaultPreset())
                 + " lowram=" + lr.mode + "/" + (lr.effective ? 1 : 0) + "/" + lr.reason
-                + " checker-ab-v1 ab=" + lrAb
+                + " checker-ab-v1 lowram-render-v3 ab=" + lrAb
+                + " render=" + RenderRes.renderSize(
+                        lr.effective ? LowRam.abResMode(lrAb) : currentResMode(p),
+                        lrPanel[0], lrPanel[1])[0] + "x" + RenderRes.renderSize(
+                        lr.effective ? LowRam.abResMode(lrAb) : currentResMode(p),
+                        lrPanel[0], lrPanel[1])[1]
                 + " fps=" + p.getInt(PREF_FPS, defaultFps())
                 + " driver=" + (cd != null ? "custom name=" + cd.name
                         : p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto")));
