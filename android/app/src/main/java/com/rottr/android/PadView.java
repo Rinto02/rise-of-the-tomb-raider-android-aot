@@ -137,18 +137,6 @@ public class PadView extends View {
             return true;
         }
     }
-    // craft-rt-v1 (issue #27): standalone RT/CRAFT button in normal
-    // gameplay, default shown; Controls can hide it.
-    static final String PREF_SHOW_CRAFT = "show_craft_button";
-
-    /** Saved craft-button choice; a corrupt/wrong-typed pref is shown. */
-    static boolean showCraftButton(SharedPreferences p) {
-        try {
-            return p.getBoolean(PREF_SHOW_CRAFT, true);
-        } catch (Exception e) {
-            return true;
-        }
-    }
     // swipe-sensitivity-v1 (issue #7): percent, 25..200, default 100.
     // Scales swipe-look output only; the camera stick is untouched.
     static final String PREF_SWIPE_SENSITIVITY = "swipe_sensitivity";
@@ -548,7 +536,6 @@ public class PadView extends View {
             scale = Math.max(0.80f, Math.min(1.20f, p.getInt(PREF_NATIVE_SCALE, 100) / 100f));
             hideCameraStick = p.getBoolean(PREF_HIDE_CAMERA, false);
             showCraft = showCraftButton(p);
-            showCraft = showCraftButton(p);
             swipeSensitivity = swipeSensitivityPercent(p) / 100f;
         } catch (Exception e) {
             Log.w("ROTTRRecomp", "[touch] touch-editor-v1 CORRUPT scale/opacity (" + e + "), fallback=defaults");
@@ -942,14 +929,6 @@ public class PadView extends View {
                 p.lineTo(x, cy + s * 0.75f); p.close(); cv.drawPath(p, fill);
             }
             cv.drawLine(cx + s * 0.85f, cy - s * 0.75f, cx + s * 0.85f, cy + s * 0.75f, line);
-            break;
-        case "craft": // arrow being made: shaft, head, fletching, plus
-            cv.drawLine(cx - s * 0.85f, cy + s * 0.55f, cx + s * 0.35f, cy - s * 0.65f, line);
-            p.moveTo(cx + s * 0.75f, cy - s * 0.95f); p.lineTo(cx + s * 0.05f, cy - s * 0.80f);
-            p.lineTo(cx + s * 0.55f, cy - s * 0.30f); p.close();
-            cv.drawPath(p, fill);
-            cv.drawLine(cx - s * 0.85f, cy + s * 0.15f, cx - s * 0.40f, cy + s * 0.55f, line);
-            cv.drawLine(cx - s * 0.45f, cy + s * 0.95f, cx - s * 0.85f, cy + s * 0.55f, line);
             break;
         case "craft": // arrow being made: shaft, head, fletching, plus
             cv.drawLine(cx - s * 0.85f, cy + s * 0.55f, cx + s * 0.35f, cy - s * 0.65f, line);
