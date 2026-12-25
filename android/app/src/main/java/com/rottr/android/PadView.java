@@ -41,6 +41,30 @@ import android.view.View;
  *  - Combat: holding AIM swaps the arc to big FIRE + RELOAD +
  *    SPECIAL + ZOOM; releasing AIM hides them and clears any of
  *    those pointers still down, so RT can never stick.
+ *  - craft-rt-v1 (issue #27): crafting normal arrows holds RT
+ *    WITHOUT aiming, which the AIM-only FIRE button made impossible
+ *    on touch. A standalone CRAFT button (same RT trigger, own
+ *    editor position) is therefore shown in normal gameplay and
+ *    hidden while aiming, where FIRE already sends RT. Keeping
+ *    FIRE itself always visible was rejected: its arc slot is
+ *    JUMP's slot in normal gameplay, so the two would overlap.
+ *    Controls -> Craft (RT) Button can hide it (default shown,
+ *    because without it arrow crafting cannot be done at all);
+ *    pressing AIM while holding CRAFT prunes it like every hidden
+ *    control, so RT still can never stick. Gamepad input is
+ *    untouched: this is one more touch owner of the RT bit.
+ *  - craft-rt-v1 (issue #27): crafting normal arrows holds RT
+ *    WITHOUT aiming, which the AIM-only FIRE button made impossible
+ *    on touch. A standalone CRAFT button (same RT trigger, own
+ *    editor position) is therefore shown in normal gameplay and
+ *    hidden while aiming, where FIRE already sends RT. Keeping
+ *    FIRE itself always visible was rejected: its arc slot is
+ *    JUMP's slot in normal gameplay, so the two would overlap.
+ *    Controls -> Craft (RT) Button can hide it (default shown,
+ *    because without it arrow crafting cannot be done at all);
+ *    pressing AIM while holding CRAFT prunes it like every hidden
+ *    control, so RT still can never stick. Gamepad input is
+ *    untouched: this is one more touch owner of the RT bit.
  *
  * Verified mapping (official Xbox manual / Stella / Prima), XInput
  * pad 0 is primary for every action:
@@ -101,6 +125,30 @@ public class PadView extends View {
     static final String PREF_PAD_OPACITY = "pad_opacity"; // 20..100 %
     static final String PREF_NATIVE_SCALE = "native_touch_v1_scale"; // 80..120 %
     static final String PREF_HIDE_CAMERA = "hide_camera_stick";
+    // craft-rt-v1 (issue #27): standalone RT/CRAFT button in normal
+    // gameplay, default shown; Controls can hide it.
+    static final String PREF_SHOW_CRAFT = "show_craft_button";
+
+    /** Saved craft-button choice; a corrupt/wrong-typed pref is shown. */
+    static boolean showCraftButton(SharedPreferences p) {
+        try {
+            return p.getBoolean(PREF_SHOW_CRAFT, true);
+        } catch (Exception e) {
+            return true;
+        }
+    }
+    // craft-rt-v1 (issue #27): standalone RT/CRAFT button in normal
+    // gameplay, default shown; Controls can hide it.
+    static final String PREF_SHOW_CRAFT = "show_craft_button";
+
+    /** Saved craft-button choice; a corrupt/wrong-typed pref is shown. */
+    static boolean showCraftButton(SharedPreferences p) {
+        try {
+            return p.getBoolean(PREF_SHOW_CRAFT, true);
+        } catch (Exception e) {
+            return true;
+        }
+    }
     // swipe-sensitivity-v1 (issue #7): percent, 25..200, default 100.
     // Scales swipe-look output only; the camera stick is untouched.
     static final String PREF_SWIPE_SENSITIVITY = "swipe_sensitivity";
@@ -126,7 +174,7 @@ public class PadView extends View {
         "move", "camera", "jump", "dodge", "interact", "aim", "melee",
         "instinct", "sprint", "fire", "reload", "special", "zoom",
         "nav", "heal", "map", "pause", "up", "down", "left", "right",
-        "confirm", "back", "chip", "weapon0", "weapon1", "weapon2",
+        "confirm", "back", "chip", "craft", "weapon0", "weapon1", "weapon2",
         "weapon3", "play", "skip_movie",
     };
     // Editor tabs, in launcher button order.
@@ -151,7 +199,7 @@ public class PadView extends View {
             C_MELEE = 4, C_INSTINCT = 5, C_SPRINT = 6, C_FIRE = 7, C_RELOAD = 8,
             C_SPECIAL = 9, C_ZOOM = 10, C_NAV = 11, C_HEAL = 12, C_MAP = 13,
             C_PAUSE = 14, C_UP = 15, C_DOWN = 16, C_LEFT = 17, C_RIGHT = 18,
-            C_CONFIRM = 19, C_BACK = 20, C_SKIP = 21;
+            C_CONFIRM = 19, C_BACK = 20, C_SKIP = 21, C_CRAFT = 22;
     private final Ctrl[] ctrls = {
         new Ctrl("jump", "JUMP", "jump", A, 0),
         new Ctrl("dodge", "DODGE", "dodge", B, 0),
@@ -175,6 +223,8 @@ public class PadView extends View {
         new Ctrl("confirm", "CONFIRM", "check", A, 0x0D), // + Enter
         new Ctrl("back", "BACK", "back", B, 0x1B),        // + Esc
         new Ctrl("skip_movie", "SKIP", "skip", BACK, 0), // hold = game SKIP prompt
+        new Ctrl("craft", "CRAFT", "craft", RT, 0), // craft-rt-v1: RT without AIM
+        new Ctrl("craft", "CRAFT", "craft", RT, 0), // craft-rt-v1: RT without AIM
     };
     private static final String[] WEAPONS = {"BOW", "PISTOL", "SHOTGUN", "RIFLE"};
     private static final int[] WEAPON_BITS = {DPAD_UP, DPAD_DOWN, DPAD_LEFT, DPAD_RIGHT};
@@ -183,7 +233,7 @@ public class PadView extends View {
             stroke = new Paint(Paint.ANTI_ALIAS_FLAG),
             text = new Paint(Paint.ANTI_ALIAS_FLAG),
             line = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private boolean editMode, firstTouchLogged, hiddenForGamepad, hideCameraStick;
+    private boolean editMode, firstTouchLogged, hiddenForGamepad, hideCameraStick, showCraft = true;
     private boolean movieDetected; // skip-v2, main thread only
     private int editTab = EDIT_GAME;
     // Moved centres only, normalized {x, y}; empty = all defaults.
@@ -474,7 +524,8 @@ public class PadView extends View {
         try { hideCam = p.getBoolean(PREF_HIDE_CAMERA, false); } catch (Exception ignored) { }
         return "touch-editor-v1 custom=" + (count > 0 ? 1 : 0) + " count=" + count
                 + " tabs=game,aim,weapon,nav swipe-look-v2 hide_camera=" + (hideCam ? 1 : 0)
-                + " swipe_sensitivity=" + swipeSensitivityPercent(p);
+                + " swipe_sensitivity=" + swipeSensitivityPercent(p)
+                + " craft-rt-v1 show_craft=" + (showCraftButton(p) ? 1 : 0);
     }
 
     static void clearSavedPositions(SharedPreferences.Editor e) {
@@ -496,6 +547,8 @@ public class PadView extends View {
             opacity = Math.max(0.2f, Math.min(1f, p.getInt(PREF_PAD_OPACITY, 100) / 100f));
             scale = Math.max(0.80f, Math.min(1.20f, p.getInt(PREF_NATIVE_SCALE, 100) / 100f));
             hideCameraStick = p.getBoolean(PREF_HIDE_CAMERA, false);
+            showCraft = showCraftButton(p);
+            showCraft = showCraftButton(p);
             swipeSensitivity = swipeSensitivityPercent(p) / 100f;
         } catch (Exception e) {
             Log.w("ROTTRRecomp", "[touch] touch-editor-v1 CORRUPT scale/opacity (" + e + "), fallback=defaults");
@@ -583,6 +636,16 @@ public class PadView extends View {
         // skip-v2: free bottom-right corner (camera stick ends at
         // w-2.3u, JUMP/CONFIRM bottom at h-2.93u, HUD is top-right).
         place(C_SKIP,    w - u * 1.20f, h - u * 1.20f, u * 0.72f);
+        // craft-rt-v1: free space left of the camera stick (its left
+        // edge is w-5.40u) and below INSTINCT (bottom h-4.47u):
+        // centre w-6.85u/h-3.35u, r 0.62u clears both, the weapon
+        // chip (ends x=7.05u from the left) and every arc button.
+        place(C_CRAFT,   w - u * 6.85f, h - u * 3.35f, u * 0.62f);
+        // craft-rt-v1: free space left of the camera stick (its left
+        // edge is w-5.40u) and below INSTINCT (bottom h-4.47u):
+        // centre w-6.85u/h-3.35u, r 0.62u clears both, the weapon
+        // chip (ends x=7.05u from the left) and every arc button.
+        place(C_CRAFT,   w - u * 6.85f, h - u * 3.35f, u * 0.62f);
         play.set(w / 2f - u * 1.45f, h - u * 1.55f, w / 2f + u * 1.45f, h - u * 0.55f);
         // Weapon chip beside the move stick; bar grows from the same spot.
         chip.set(u * 4.30f, moveCy - u * 0.52f, u * 7.05f, moveCy + u * 0.52f);
@@ -725,6 +788,18 @@ public class PadView extends View {
         // SKIP is never part of a touch state: movie only (the
         // editor NAV tab still shows it so it can be dragged).
         if (i == C_SKIP) return editMode ? editTab == EDIT_NAV : movieDetected;
+        // craft-rt-v1: normal gameplay only (FIRE covers RT while
+        // aiming); GAME/WEAPON editor tabs mirror that state. The
+        // editor shows it even when hidden in game, so its position
+        // can still be set before re-enabling it.
+        if (i == C_CRAFT) return editMode ? (editTab == EDIT_GAME || editTab == EDIT_WEAPON)
+                : showCraft && state == STATE_GAME && !aiming();
+        // craft-rt-v1: normal gameplay only (FIRE covers RT while
+        // aiming); GAME/WEAPON editor tabs mirror that state. The
+        // editor shows it even when hidden in game, so its position
+        // can still be set before re-enabling it.
+        if (i == C_CRAFT) return editMode ? (editTab == EDIT_GAME || editTab == EDIT_WEAPON)
+                : showCraft && state == STATE_GAME && !aiming();
         if (editMode) {
             // Each tab mirrors the real state below it, so what the
             // user drags is what the game shows.
@@ -867,6 +942,22 @@ public class PadView extends View {
                 p.lineTo(x, cy + s * 0.75f); p.close(); cv.drawPath(p, fill);
             }
             cv.drawLine(cx + s * 0.85f, cy - s * 0.75f, cx + s * 0.85f, cy + s * 0.75f, line);
+            break;
+        case "craft": // arrow being made: shaft, head, fletching, plus
+            cv.drawLine(cx - s * 0.85f, cy + s * 0.55f, cx + s * 0.35f, cy - s * 0.65f, line);
+            p.moveTo(cx + s * 0.75f, cy - s * 0.95f); p.lineTo(cx + s * 0.05f, cy - s * 0.80f);
+            p.lineTo(cx + s * 0.55f, cy - s * 0.30f); p.close();
+            cv.drawPath(p, fill);
+            cv.drawLine(cx - s * 0.85f, cy + s * 0.15f, cx - s * 0.40f, cy + s * 0.55f, line);
+            cv.drawLine(cx - s * 0.45f, cy + s * 0.95f, cx - s * 0.85f, cy + s * 0.55f, line);
+            break;
+        case "craft": // arrow being made: shaft, head, fletching, plus
+            cv.drawLine(cx - s * 0.85f, cy + s * 0.55f, cx + s * 0.35f, cy - s * 0.65f, line);
+            p.moveTo(cx + s * 0.75f, cy - s * 0.95f); p.lineTo(cx + s * 0.05f, cy - s * 0.80f);
+            p.lineTo(cx + s * 0.55f, cy - s * 0.30f); p.close();
+            cv.drawPath(p, fill);
+            cv.drawLine(cx - s * 0.85f, cy + s * 0.15f, cx - s * 0.40f, cy + s * 0.55f, line);
+            cv.drawLine(cx - s * 0.45f, cy + s * 0.95f, cx - s * 0.85f, cy + s * 0.55f, line);
             break;
         case "check":
             cv.drawLine(cx - s * 0.85f, cy + s * 0.05f, cx - s * 0.25f, cy + s * 0.7f, line);
@@ -1259,6 +1350,10 @@ public class PadView extends View {
                 handler.removeCallbacks(weaponTimeout);
                 pruneHidden();
                 log("aim held, combat shown");
+            } else if (h == C_CRAFT) {
+                log("craft-rt-v1 craft held rt=255 lt=0");
+            } else if (h == C_CRAFT) {
+                log("craft-rt-v1 craft held rt=255 lt=0");
             }
             moveSticks(e);
             recompute();
