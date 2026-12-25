@@ -249,6 +249,10 @@ jobs:
           grep -q -F 'lib/arm64-v8a/libmain19.so' /tmp/apk-list.txt
           strings android/app/src/main/jniLibs/arm64-v8a/libmain19.so > /tmp/libmain19.strings
           grep -m1 -F 'dual-dxvk-v1 backend=dxvk-native-1.9' /tmp/libmain19.strings
+          # a660-reset-diag-v1 (issue #26): diagnostic markers must
+          # ship in the 1.9 library the Adreno 660 actually runs.
+          grep -m1 -F 'a660-reset-diag-v1 armed' /tmp/libmain19.strings
+          grep -m1 -F 'a660-reset-diag-v1 %s present=' /tmp/libmain19.strings
           grep -m1 -F 'loggers-off-v2' /tmp/libmain.strings
           grep -m1 -F 'loggers-off-v2' /tmp/libmain19.strings
           grep -m1 -F 'DXVK_LOG_LEVEL' /tmp/dex.strings

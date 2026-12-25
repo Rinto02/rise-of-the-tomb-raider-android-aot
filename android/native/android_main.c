@@ -799,6 +799,20 @@ static void a6xx_conservative_profile(void)
      * only; device-reset-v1 capture names the reason if it still resets. */
     setenv("DXVK_ASYNC", "0", 1);
     w64_log_always("[gfx-proof] a6xx-conservative-v4 robust=on tbdr=0 rp-opt=0 implicit-flush=0 full-no-iflush=1 eds=0 async=0 gpu=%s", gpu);
+    /* a660-reset-diag-v1 (issue #26, reporter branch, DIAGNOSTIC
+     * logging only): Huawei P50 Pro / Adreno 660 presented fine to
+     * #314, Present #311 took 3936 ms inside DXVK, #315 returned
+     * DEVICE_RESET and every later Present failed while audio/cursor
+     * continued (black screen, then the process died with RSS
+     * 2647 MiB / 203 MiB available). That is a GPU device loss at the
+     * logo->menu transition, NOT the #21 freeze (Present #1, modern
+     * backend) and not a Present stall. The old log cannot separate
+     * memory pressure from a Turnip shader hang: present timing
+     * stops at #64 and no memory sample exists near the reset.
+     * Arm the bounded extended logging in gfx/hp_d3d11.cpp on 6xx
+     * only; every other GPU keeps today's exact log volume. */
+    setenv("ROTTR_A660_DIAG", "1", 1);
+    w64_log_always("[a660-diag] a660-reset-diag-v1 armed gpu=%s extended-present-log=1 mem-samples=1", gpu);
     /* a6xx-waitlog-v1 (issues #1/#17, DIAGNOSTIC logging only): one armed
      * line with the exact driver identity, before any DXVK device exists,
      * so even a pre-Present exit (#17: 642L exits ~2 s after AOT) proves

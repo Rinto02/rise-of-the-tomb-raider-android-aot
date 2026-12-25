@@ -786,6 +786,38 @@ static uint64_t mono_ns() {
     return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
 }
 static uint64_t mono_us() { return mono_ns() / 1000ull; }
+/* a660-reset-diag-v1 (issue #26, DIAGNOSTIC logging only, armed by
+ * ROTTR_A660_DIAG from the Adreno 6xx profile in android_main.c):
+ * issue #26's reset at Present #315 came with no memory sample and
+ * no present timing between #64 and the 3936 ms Present #311, so
+ * memory pressure vs a Turnip hang could not be separated. When
+ * armed: present-exit every 30th to #1800, any DXVK segment
+ * >=100 ms, and an RSS/available sample every 300 presents and at
+ * the first device reset. Bounded (~70 extra lines), no behaviour
+ * change, and disarmed on every non-6xx phone. */
+static int a660_diag() {
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("ROTTR_A660_DIAG"); on = e && !strcmp(e, "1") ? 1 : 0; }
+    return on;
+}
+static long proc_kb(const char* path, const char* key) {
+    FILE* f = fopen(path, "r");
+    if (!f) return -1;
+    char line[256]; long v = -1; size_t klen = strlen(key);
+    while (fgets(line, sizeof line, f)) {
+        if (!strncmp(line, key, klen)) { v = strtol(line + klen, nullptr, 10); break; }
+    }
+    fclose(f);
+    return v;
+}
+static void a660_mem_log(const char* why, unsigned long present, uint64_t first_ns) {
+    w64_log_always("[a660-diag] a660-reset-diag-v1 %s present=%lu elapsed-s=%.1f rss-mb=%ld mem-available-mb=%ld swap-free-mb=%ld",
+                   why, present,
+                   first_ns ? (mono_ns() - first_ns) / 1e9 : 0.0,
+                   proc_kb("/proc/self/status", "VmRSS:") / 1024,
+                   proc_kb("/proc/meminfo", "MemAvailable:") / 1024,
+                   proc_kb("/proc/meminfo", "SwapFree:") / 1024);
+}
 /* Precision monotonic frame pacer driven by W64_FPS_CAP (or HP_FPS_LIMIT override; 0 = uncapped).
  * Prevents 120 Hz MAILBOX displays from spinning menus/loading at 150-300 fps and heating the SoC,
  * and locks 30 FPS mode to exact 33.33 ms intervals (4x divider on 120 Hz, 2x on 60 Hz). */
@@ -867,7 +899,7 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
      * (enter>exit = blocked inside Present itself). Bounded: <=~170
      * lines in a healthy session, none after present 64 unless slow/bad. */
     static unsigned long waitlog_seq = 0;
-    static uint64_t waitlog_prev3 = 0;
+    static uint64_t waitlog_prev3 = 0, a660_first_ns = 0;
     static unsigned waitlog_slow = 0, waitlog_err = 0;
     const int waitlog_test = (flags & DXGI_PRESENT_TEST) != 0;
     const unsigned long wseq = waitlog_test ? 0 : ++waitlog_seq;
@@ -897,7 +929,10 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
     uint64_t pf3 = mono_ns();
     if (!waitlog_test) {
         const double dxvk_ms = (pf2 - pf1) / 1e6;
-        if (wseq <= 64 || (hr != S_OK && waitlog_err++ < 40) || (dxvk_ms >= 250.0 && waitlog_slow++ < 40))
+        if (wseq == 1) a660_first_ns = pf3;
+        if (a660_diag() && wseq % 300 == 0) a660_mem_log("mem-sample", wseq, a660_first_ns);
+        if (wseq <= 64 || (hr != S_OK && waitlog_err++ < 40) || (dxvk_ms >= 250.0 && waitlog_slow++ < 40)
+                || (a660_diag() && ((wseq % 30 == 0 && wseq <= 1800) || (dxvk_ms >= 100.0 && waitlog_slow++ < 80))))
             w64_log_always("[waitlog] a6xx-waitlog-v1 present-exit #%lu hr=%#x gate=%.2fms dxvk=%.2fms pace=%.2fms since-prev=%.2fms sync=%u flags=%#x",
                            wseq, unsigned(hr), (pf1 - pf0) / 1e6, dxvk_ms, (pf3 - pf2) / 1e6,
                            waitlog_prev3 ? (pf3 - waitlog_prev3) / 1e6 : 0.0, sync, flags);
@@ -1043,6 +1078,7 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
                 if (dev) reason = dev->GetDeviceRemovedReason();
             }
             w64_log_always("[gfx-proof] device-reset-v1 present=#%lu hr=%#x removed-reason=%#x sc=%p dev=%p sync=%u flags=%#x dxvk-ms=%.2f gate-ms=%.2f driver-mode=%s driver-name=%s", n, unsigned(hr), unsigned(reason), (void*)sc, (void*)dev, sync, flags, (pf2 - pf1) / 1e6, (pf1 - pf0) / 1e6, getenv("ROTTR_VK_DRIVER") ? getenv("ROTTR_VK_DRIVER") : "?", getenv("ROTTR_VK_DRIVER_NAME") ? getenv("ROTTR_VK_DRIVER_NAME") : "-");
+            if (a660_diag()) a660_mem_log("first-reset", n, a660_first_ns);
             if (dev) dev->Release(); if (sc) sc->Release();
           } }
         IDXGISwapChain2* sc2 = nullptr;
