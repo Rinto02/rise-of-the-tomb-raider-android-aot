@@ -253,6 +253,12 @@ jobs:
           # ship in the 1.9 library the Adreno 660 actually runs.
           grep -m1 -F 'a660-reset-diag-v1 armed' /tmp/libmain19.strings
           grep -m1 -F 'a660-reset-diag-v1 %s present=' /tmp/libmain19.strings
+          # a660-safe-v1 (issue #26 experimental): safe-profile markers
+          # must ship in libmain19 (the 660 library) and stay out of
+          # the modern backend, like a6xx-conservative-v4.
+          grep -m1 -F '[gfx-proof] a660-safe-v1 state-cache=0 chunk-mb=8' /tmp/libmain19.strings
+          grep -m1 -F '[gfx-proof] a660-safe-v1 conf=written' /tmp/libmain19.strings
+          ! grep -q -F 'a660-safe-v1' /tmp/libmain.strings
           grep -m1 -F 'loggers-off-v2' /tmp/libmain.strings
           grep -m1 -F 'loggers-off-v2' /tmp/libmain19.strings
           grep -m1 -F 'DXVK_LOG_LEVEL' /tmp/dex.strings

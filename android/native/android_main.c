@@ -799,6 +799,50 @@ static void a6xx_conservative_profile(void)
      * only; device-reset-v1 capture names the reason if it still resets. */
     setenv("DXVK_ASYNC", "0", 1);
     w64_log_always("[gfx-proof] a6xx-conservative-v4 robust=on tbdr=0 rp-opt=0 implicit-flush=0 full-no-iflush=1 eds=0 async=0 gpu=%s", gpu);
+    /* a660-safe-v1 (issue #26, EXPERIMENTAL reporter branch, main
+     * unchanged): CI #88 diagnostic logs prove memory is NOT the
+     * cause -- Ultra-Low RAM On reset at Present #303 with RSS
+     * 1006 MiB / 1559 MiB available (earlier run: reset ~#326, RSS
+     * 745 MiB / 3112 MiB available), and Ultra-Low RAM Off froze
+     * inside Present #4 with no reset. What differed between the
+     * runs was concurrency/submission shape, not memory: Off ran
+     * default compiler threads, default frame latency, 32 MiB
+     * allocator chunks and a 2048 MiB VRAM budget; On capped some
+     * of that (2 threads, latency 1, 16 MiB chunks, 1024 MiB) and
+     * got 300 presents further before the same device loss. So
+     * this profile goes stricter on exactly that axis, on Adreno
+     * 6xx only, regardless of the Ultra-Low RAM toggle:
+     *   DXVK_STATE_CACHE=0      no background state-cache pipeline
+     *                           compiles racing the render thread
+     *                           into Turnip (dxvk.enableStateCache
+     *                           =False in the conf below too; both
+     *                           verified in DXVK 1.9.4 sources)
+     *   HP_DXVK_CHUNK_MB=8      allocator slabs 8 MiB (was 16/32)
+     *   HP_DXVK_RP_SAFE_FLUSH=0 pinned (already derived 0 from
+     *                           TBDR_OPT=0; no ambiguity)
+     *   HP_DXVK_FLUSH_US=250    FlushImplicit timer 750->250 us:
+     *                           smaller, more frequent submissions
+     *                           instead of one ~3.9 s Present
+     *   HP_DXVK_RAW_SSBO=0      raw SSBO off (conservative
+     *                           descriptor path; conf twin below)
+     * Conf-side caps (written in the dxvk.conf block below, keyed
+     * on ROTTR_A660_SAFE): maxDeviceMemory=1024,
+     * numCompilerThreads=1 (serialised shader/pipeline compile),
+     * maxFrameLatency=1 (one frame in flight). No TU_DEBUG/Mesa
+     * debug env: no verified knob, no dead switches. Trade-off,
+     * stated plainly: state-cache off + async off + 1 compiler
+     * thread means pipelines compile synchronously on demand, so
+     * logo/menu may hitch or take longer; the Mesa on-disk shader
+     * cache still applies. Experimental, NOT a claimed fix: if
+     * this still resets/freezes, the cause is inside Turnip's
+     * shader/submission path at that scene, not settings. */
+    setenv("ROTTR_A660_SAFE", "1", 1);
+    setenv("DXVK_STATE_CACHE", "0", 1);
+    setenv("HP_DXVK_CHUNK_MB", "8", 1);
+    setenv("HP_DXVK_RP_SAFE_FLUSH", "0", 1);
+    setenv("HP_DXVK_FLUSH_US", "250", 1);
+    setenv("HP_DXVK_RAW_SSBO", "0", 1);
+    w64_log_always("[gfx-proof] a660-safe-v1 state-cache=0 chunk-mb=8 rp-safe-flush=0 flush-us=250 raw-ssbo=0 compiler-threads=1 maxFrameLatency=1 maxDeviceMemory=1024 gpu=%s", gpu);
     /* a660-reset-diag-v1 (issue #26, reporter branch, DIAGNOSTIC
      * logging only): Huawei P50 Pro / Adreno 660 presented fine to
      * #314, Present #311 took 3936 ms inside DXVK, #315 returned
@@ -1000,7 +1044,23 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
                  * an unknown key is ignored by DXVK's parser, never
                  * fatal, and the proof line below names what was
                  * written. OOM relief unproven until reporter test. */
-                if (lowram0) {
+                /* a660-safe-v1 (issue #26): Adreno 6xx caps apply
+                 * regardless of Ultra-Low RAM (the Off run froze at
+                 * Present #4 on defaults); see the profile comment
+                 * in a6xx_conservative_profile. ROTTR_A660_SAFE is
+                 * only set by the libmain19 6xx profile, so every
+                 * other GPU/backend keeps today's exact conf. */
+                const char *a660safe = getenv("ROTTR_A660_SAFE");
+                if (a660safe && !strcmp(a660safe, "1")) {
+                    lr_maxmem = 1024; lr_threads = 1; lr_latency = 1;
+                    fprintf(cf,
+                        "dxgi.maxDeviceMemory = 1024\n"
+                        "dxvk.numCompilerThreads = 1\n"
+                        "dxgi.maxFrameLatency = 1\n"
+                        "dxvk.enableStateCache = False\n"
+                        "dxvk.useRawSsbo = False\n");
+                    w64_log_always("[gfx-proof] a660-safe-v1 conf=written maxDeviceMemory=1024 compiler-threads=1 maxFrameLatency=1 state-cache=off raw-ssbo=off lowram=%d", lowram0);
+                } else if (lowram0) {
                     lr_maxmem = 1024; lr_threads = 2; lr_latency = 1;
                     fprintf(cf,
                         "dxgi.maxDeviceMemory = 1024\n"
