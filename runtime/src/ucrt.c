@@ -420,7 +420,7 @@ static void ucrt_get_wide_winmain_cmdline_(CPU *c)
         w64_log_error("[ucrt] re2-wiring-v1 _get_wide_winmain_command_line -> %s", w64_cmdline_a());
     RET((uint64_t)(uintptr_t)w64_cmdline_w());
 }
-static void ucrt_exit_(CPU *c) { w64_log("[ucrt] exit(%d) from %#llx", AI(0), (unsigned long long)rd64(c->rsp)); w64_backtrace(c); w64_shutdown(AI(0)); }
+static void ucrt_exit_(CPU *c) { w64_log_always("[ucrt] balanced-diag-v1 exit(%d) from %#llx", AI(0), (unsigned long long)rd64(c->rsp)); w64_backtrace(c); w64_shutdown(AI(0)); }
 static void ucrt_abort_(CPU *c) { w64_fatal(c, "abort() called by guest"); }
 static void ucrt_invalid_param_(CPU *c) { w64_fatal(c, "_invalid_parameter_noinfo_noreturn"); }
 static void ucrt_configthreadlocale_(CPU *c) { RET(0); }

@@ -171,7 +171,10 @@ void rottr_apply_gfx_preset(const char *preset, int sw, int sh)
     char stale[1500];
     snprintf(stale, sizeof stale, "%s/game_overlay/rottr_config.ini", w64_userdir); unlink(stale);
     snprintf(stale, sizeof stale, "%s/.cfg_rottr_v9", w64_userdir); unlink(stale);
-    w64_log_error("[gfx] gfx-real-v1 preset=%s applied=%d gfx-clarity-v1 clarity_applied=%d aa=%s motionblur=%u dof=%u ssaa=0 render=%dx%d tex=%u filt=%u lod=%u shadow=%u soft=%u foliage=%u tess=%u grain=0 vignette=0 resmod=1000 lowram-v1 lowram=%d column=%s",
+    /* balanced-diag-v1 (issue #28, diagnostic only): this one line was
+     * w64_log_error, i.e. suppressed in release, so a Balanced exit log
+     * never showed the applied column. Always emit it (1/launch). */
+    w64_log_always("[gfx] gfx-real-v1 preset=%s applied=%d gfx-clarity-v1 clarity_applied=%d aa=%s motionblur=%u dof=%u ssaa=0 render=%dx%d tex=%u filt=%u lod=%u shadow=%u soft=%u foliage=%u tess=%u grain=0 vignette=0 resmod=1000 balanced-diag-v1 lowram-v1 lowram=%d column=%s",
                    preset, applied, clarity_applied, aa, mb, dof, sw, sh,
                    t[0].v[col], t[1].v[col], t[2].v[col], t[3].v[col],
                    t[4].v[col], t[5].v[col], t[6].v[col],

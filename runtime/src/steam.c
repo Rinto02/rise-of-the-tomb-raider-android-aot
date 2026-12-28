@@ -513,7 +513,7 @@ static const char *steam_lang(void)
         if (!strcmp(e, g_steam_langs[i])) out = g_steam_langs[i];
     static int logged;
     if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
-        w64_log_error("[steam] re2-wiring-v1 language=%s (ROTTR_STEAM_LANG=%s, files must be in the game copy)",
+        w64_log_always("[steam] re2-wiring-v1 language=%s (ROTTR_STEAM_LANG=%s, files must be in the game copy)",
                       out, e ? e : "<unset>");
     return out;
 }
@@ -655,8 +655,14 @@ static void method(CPU *c)
          * exists -- and BIsSubscribedApp above already answers 1, so
          * installed=0 was the inconsistent answer. */
         else if (k == 10 || k == 11) r = 0;                   /* GetDLCCount / BGetDLCDataByIndex: consistently no DLC */
-        else if (k == 4) r = (uintptr_t)steam_lang();         /* GetCurrentGameLanguage */
-        else if (k == 5) r = (uintptr_t)"english,french,italian,german,spanish,dutch,polish,brazilian,russian,japanese,schinese,tchinese,koreana,arabic"; /* GetAvailableGameLanguages */
+        else if (k == 4) { r = (uintptr_t)steam_lang();         /* GetCurrentGameLanguage */
+            static int logged_cur;
+            if (!__atomic_exchange_n(&logged_cur, 1, __ATOMIC_RELAXED))
+                w64_log_always("[steam] balanced-diag-v1 GetCurrentGameLanguage -> %s", steam_lang()); }
+        else if (k == 5) { r = (uintptr_t)"english,french,italian,german,spanish,dutch,polish,brazilian,russian,japanese,schinese,tchinese,koreana,arabic"; /* GetAvailableGameLanguages */
+            static int logged_avail;
+            if (!__atomic_exchange_n(&logged_avail, 1, __ATOMIC_RELAXED))
+                w64_log_always("[steam] balanced-diag-v1 GetAvailableGameLanguages -> %s (text languages; PC Arabic has no voice track)", (const char *)(uintptr_t)r); }
         else if (k == 15) r = 0;
         else if (k == 19) r = 1;
         else if (k == 20) sret = 1;

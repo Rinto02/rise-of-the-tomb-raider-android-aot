@@ -140,7 +140,18 @@ static void on_fault(int sig, siginfo_t *si, void *uc)
 
 void w64_shutdown(int code)
 {
-    { extern void w64_log_always(const char*, ...); w64_log_always("[gfx-proof] adreno660-v1 exit %d", code); }
+    /* balanced-diag-v1 (issue #28): presents/RSS at exit. No exit line
+     * at all in the exported log = process was killed (SIGKILL/LMK),
+     * because every in-process exit path funnels through here. */
+    long rss_kb = -1;
+    FILE *sf = fopen("/proc/self/status", "r");
+    if (sf) { char line[128];
+        while (fgets(line, sizeof line, sf))
+            if (sscanf(line, "VmRSS: %ld kB", &rss_kb) == 1) break;
+        fclose(sf); }
+    { extern void w64_log_always(const char*, ...);
+      w64_log_always("[gfx-proof] adreno660-v1 exit %d balanced-diag-v1 presents=%lu rss_kb=%ld",
+                     code, hp_present_count(), rss_kb); }
     _exit(code);
 }
 
