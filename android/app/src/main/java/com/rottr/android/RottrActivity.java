@@ -593,6 +593,7 @@ public class RottrActivity extends SDLActivity {
         if (mLayout != null) {
             padView = new PadView(this, 1f); // visible unless a real external pad is proven below
             if (Launcher.LOG) Log.i("ROTTRRecomp", "[touch] native-touch-v2 touch-gamepad-hide-v1 ice-hud=1 ice-popup=1");
+            padView.setMouseForwardTarget(mSurface); // mouse-kb-v1 (issue #34)
             mLayout.addView(padView,
                     new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -959,6 +960,17 @@ public class RottrActivity extends SDLActivity {
             if (event.getAction() == KeyEvent.ACTION_DOWN) nativeKey(0x1B /* VK_ESCAPE */, true);
             else if (event.getAction() == KeyEvent.ACTION_UP) nativeKey(0x1B /* VK_ESCAPE */, false);
             return true;
+        }
+        // mouse-kb-v1 (issue #34): SDL receives keys only through the
+        // SDLSurface key listener, i.e. only while it holds focus. A
+        // finger tap on the touch overlay can drop that focus (touch
+        // mode), after which an external keyboard goes nowhere.
+        // Re-focus the surface before dispatch so this very key (and
+        // captured-pointer mouse events) reach SDL again.
+        if (mSurface != null && !mSurface.hasFocus()) {
+            if (Launcher.LOG) Log.i("ROTTRRecomp",
+                    "[input] mouse-kb-v1 surface refocused for keycode=" + kc);
+            mSurface.requestFocus();
         }
         return super.dispatchKeyEvent(event);
     }

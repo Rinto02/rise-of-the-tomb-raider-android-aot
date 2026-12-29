@@ -1018,10 +1018,21 @@ void w64_user32_key_state(int vk, int down) {
     if (down) { g_keys[vk] = 0x80; g_key_pressed[vk] = 1; g_key_hold_until[vk] = 0; }
     else if (g_keys[vk]) g_key_hold_until[vk] = w64_now_ns() + 900ull * 1000000ull; /* hold 900ms: slow menu poll */
 }
-static int key_down_now(int vk) {
+static int key_down_raw(int vk) {
     if (!g_keys[vk]) return 0;
     if (g_key_hold_until[vk] && w64_now_ns() > g_key_hold_until[vk]) { g_keys[vk] = 0; g_key_hold_until[vk] = 0; return 0; }
     return 1;
+}
+/* mouse-kb-v1 (issue #34): external keyboards now send sided
+ * modifiers (VK_LSHIFT etc.); Windows reports VK_SHIFT/VK_CONTROL/
+ * VK_MENU down when either side is down, so alias the generic codes
+ * here -- every poll path (GetAsyncKeyState, GetKeyState,
+ * GetKeyboardState, DirectInput) goes through key_down_now. */
+static int key_down_now(int vk) {
+    if (vk == 0x10) return key_down_raw(0x10) || key_down_raw(0xA0) || key_down_raw(0xA1);
+    if (vk == 0x11) return key_down_raw(0x11) || key_down_raw(0xA2) || key_down_raw(0xA3);
+    if (vk == 0x12) return key_down_raw(0x12) || key_down_raw(0xA4) || key_down_raw(0xA5);
+    return key_down_raw(vk);
 }
 void w64_user32_mouse_pos(int x, int y) { g_mx = x; g_my = y; }
 /* fix-v1: backgrounding must not leave a key/mouse button held forever (the
@@ -1163,7 +1174,16 @@ static void GetKeyNameTextW_(CPU *c)
     utf8_to_w16(n, (uint16_t *)AP(1), AI(2));
     RET(w16len((const uint16_t *)AP(1)));
 }
-static void GetKeyboardState_(CPU *c) { for (int i = 0; i < 256; i++) key_down_now(i); memcpy(AP(0), g_keys, 256); RET(1); }
+static void GetKeyboardState_(CPU *c)
+{
+    for (int i = 0; i < 256; i++) key_down_now(i);
+    memcpy(AP(0), g_keys, 256);
+    uint8_t *b = AP(0); /* generic modifiers in the copy only, never latched */
+    if (key_down_now(0x10)) b[0x10] = 0x80;
+    if (key_down_now(0x11)) b[0x11] = 0x80;
+    if (key_down_now(0x12)) b[0x12] = 0x80;
+    RET(1);
+}
 
 /* ------------------------------------------------------------------ raw input */
 /* The platform layer reports mouse motion/buttons and keys; each becomes a RAWINPUT record and a
@@ -1643,7 +1663,7 @@ void w64_user32_key(int vk, int down)
     w64_user32_raw_key(vk, down);
     uint64_t lp = 1 | ((uint64_t)(vk_to_sc(vk) & 0xFF) << 16) | ((vk_to_sc(vk) & 0xE000) ? (1ull << 24) : 0) | (down ? 0 : (3ull << 30));
     w64_user32_post_input(down ? 0x0100 : 0x0101, (uint64_t)vk, lp);
-    if (down) { int ch = vk_char(vk, (g_keys[0x10] | g_keys[0xA0]) & 0x80); if (ch) w64_user32_post_input(0x0102, (uint64_t)ch, lp); }
+    if (down) { int ch = vk_char(vk, key_down_now(0x10)); if (ch) w64_user32_post_input(0x0102, (uint64_t)ch, lp); }
 }
 
 /* ---- NxApp launcher Play pulses (first window only) ----

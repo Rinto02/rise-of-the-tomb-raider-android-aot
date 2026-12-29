@@ -223,6 +223,8 @@ public class PadView extends View {
             line = new Paint(Paint.ANTI_ALIAS_FLAG);
     private boolean editMode, firstTouchLogged, hiddenForGamepad, hideCameraStick, showCraft = true;
     private boolean movieDetected; // skip-v2, main thread only
+    private View mouseForwardTarget; // mouse-kb-v1: SDLSurface under this overlay
+    private boolean mouseForwardLogged;
     private int editTab = EDIT_GAME;
     // Moved centres only, normalized {x, y}; empty = all defaults.
     // In the editor this is the unsaved working copy: Cancel/Back
@@ -1285,8 +1287,55 @@ public class PadView extends View {
         }
     }
 
+    /* mouse-kb-v1 (issue #34): this overlay is MATCH_PARENT on top of
+     * the SDLSurface, so an external mouse's clicks/hover/scroll land
+     * here first and were consumed as touch buttons/swipe -- the SDL
+     * mouse path underneath never saw them (only a real gamepad hides
+     * this overlay). Mouse-source events are therefore forwarded to
+     * the surface untouched, exactly as if the overlay were not
+     * there; finger touch keeps today's behaviour, and the editor
+     * still drags controls with a mouse. Touch stays visible: a
+     * mouse alone must never hide the only other input (CI27). */
+    void setMouseForwardTarget(View target) { mouseForwardTarget = target; }
+
+    private static boolean isMouseEvent(MotionEvent e) {
+        int src = e.getSource();
+        if ((src & InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE
+                || (src & InputDevice.SOURCE_MOUSE_RELATIVE) == InputDevice.SOURCE_MOUSE_RELATIVE)
+            return true;
+        return e.getPointerCount() > 0
+                && e.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE;
+    }
+
+    private boolean forwardMouse(MotionEvent e, boolean generic) {
+        View t = mouseForwardTarget;
+        if (t == null) return false; // no target: let dispatch fall through
+        if (!mouseForwardLogged) {
+            mouseForwardLogged = true;
+            log("mouse-kb-v1 external mouse forwarded past touch overlay"
+                    + " source=0x" + Integer.toHexString(e.getSource()));
+        }
+        // Captured-pointer (relative) events are delivered to the
+        // focused view, and keyboard goes there too: keep the SDL
+        // surface focused once a real mouse is in use.
+        if (!t.hasFocus()) t.requestFocus();
+        float dx = getLeft() - t.getLeft(), dy = getTop() - t.getTop();
+        if (dx != 0 || dy != 0) e.offsetLocation(dx, dy);
+        boolean handled = generic ? t.dispatchGenericMotionEvent(e)
+                                  : t.dispatchTouchEvent(e);
+        if (dx != 0 || dy != 0) e.offsetLocation(-dx, -dy);
+        return handled;
+    }
+
+    @Override public boolean onGenericMotionEvent(MotionEvent e) {
+        // Mouse hover + wheel arrive here, not in onTouchEvent.
+        if (!editMode && isMouseEvent(e)) return forwardMouse(e, true);
+        return super.onGenericMotionEvent(e);
+    }
+
     @Override public boolean onTouchEvent(MotionEvent e) {
         if (editMode) return onEditorTouch(e);
+        if (isMouseEvent(e)) return forwardMouse(e, false);
         if (hiddenForGamepad) return false; // GONE normally; never consume touch
         int a = e.getActionMasked(), idx = e.getActionIndex(), id = e.getPointerId(idx);
         switch (a) {

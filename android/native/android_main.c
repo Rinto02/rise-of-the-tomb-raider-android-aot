@@ -43,6 +43,7 @@ void w64_user32_key(int vk, int down);
 void w64_user32_mouse_button(int btn, int down);
 void w64_user32_mouse_move(int x, int y, int dx, int dy);
 void w64_user32_mouse_wheel(int delta);
+int w64_user32_cursor_shown(void);
 void w64_rumble_current_motors(uint16_t *left, uint16_t *right);
 void w64_user32_click(int x, int y);
 void w64_user32_hold_frames(int n);
@@ -455,11 +456,40 @@ static int mouse_is_real(SDL_MouseID which)
     return 1;
 }
 static int clampi(int v, int hi) { return v < 0 ? 0 : hi > 0 && v >= hi ? hi - 1 : v; }
+
+/* mouse-kb-v1 (issue #34): relative mouse for camera look. Absolute
+ * hover gives xrel only until the system cursor hits a screen edge,
+ * then the camera stops turning -- the "touch is not a relative
+ * mouse" half of the report. While the guest hides or clips its
+ * cursor (gameplay) and a real external mouse has been seen, switch
+ * SDL to relative mode (Android pointer capture, unbounded deltas
+ * into the existing raw-input path); when the guest shows the
+ * cursor again (menus) go back to absolute so menu clicking works.
+ * Touch-only users never set g_mouse_seen, so nothing changes for
+ * them. Polled from the event loop timeout below, because the
+ * cursor state changes on guest threads with no SDL event. */
+static int g_mouse_seen, g_relative_mouse;
+static void update_relative_mouse(void)
+{
+    int want = g_mouse_seen && g_win && !w64_user32_cursor_shown();
+    if (want == g_relative_mouse) return;
+    if (SDL_SetWindowRelativeMouseMode(g_win, want)) {
+        w64_log_error("[input] mouse-kb-v1 relative=%d cursor_shown=%d",
+                      want, w64_user32_cursor_shown());
+    } else {
+        static int logged_fail;
+        if (!logged_fail) { logged_fail = 1;
+            w64_log_error("[input] mouse-kb-v1 relative=%d FAILED %s",
+                          want, SDL_GetError()); }
+    }
+    g_relative_mouse = want; /* never retry-spam on a failing device */
+}
 static void mouse_event(const SDL_Event *e)
 {
     static int logged;
     if (e->type == SDL_EVENT_MOUSE_MOTION) {
         if (!mouse_is_real(e->motion.which)) return;
+        g_mouse_seen = 1;
         if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
             w64_log_error("[input] re2-wiring-v1 external mouse id=%u render=%dx%d",
                           (unsigned)e->motion.which, g_sw, g_sh);
@@ -469,6 +499,7 @@ static void mouse_event(const SDL_Event *e)
     } else if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
                e->type == SDL_EVENT_MOUSE_BUTTON_UP) {
         if (!mouse_is_real(e->button.which)) return;
+        g_mouse_seen = 1;
         w64_user32_mouse_pos(clampi((int)e->button.x, g_sw),
                              clampi((int)e->button.y, g_sh));
         int vk = e->button.button == SDL_BUTTON_RIGHT ? 2
@@ -478,10 +509,12 @@ static void mouse_event(const SDL_Event *e)
         w64_user32_mouse_button(vk, e->button.down ? 1 : 0);
     } else if (e->type == SDL_EVENT_MOUSE_WHEEL) {
         if (!mouse_is_real(e->wheel.which)) return;
+        g_mouse_seen = 1;
         float y = e->wheel.y;
         if (e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED) y = -y;
         w64_user32_mouse_wheel((int)(y * 120.0f));
     }
+    update_relative_mouse();
 }
 
 JNIEXPORT void JNICALL Java_com_rottr_android_RottrActivity_nativeSetPad(JNIEnv *env, jclass cls, jint buttons, jint lt, jint rt,
@@ -719,9 +752,30 @@ static int vk_from_scancode(int sc)
     case 56: return 0xBF; case 57: return 0x14;
     case 73: return 0x2D; case 74: return 0x24; case 75: return 0x21; case 76: return 0x2E; case 77: return 0x23;
     case 78: return 0x22; case 79: return 0x27; case 80: return 0x25; case 81: return 0x28; case 82: return 0x26;
-    case 224: case 228: return 0x11;
-    case 225: case 229: return 0x10;
-    case 226: case 230: return 0x12;
+    /* mouse-kb-v1: sided modifiers (the game binds e.g. Left Shift;
+     * user32.c aliases VK_SHIFT/VK_CONTROL/VK_MENU back to either
+     * side, as Windows does), Win/Menu, and the numpad + lock keys
+     * that used to fall through to 0 and vanish. */
+    case 224: return 0xA2; case 228: return 0xA3;   /* L/R Ctrl */
+    case 225: return 0xA0; case 229: return 0xA1;   /* L/R Shift */
+    case 226: return 0xA4; case 230: return 0xA5;   /* L/R Alt */
+    case SDL_SCANCODE_LGUI: return 0x5B; case SDL_SCANCODE_RGUI: return 0x5C;
+    case SDL_SCANCODE_APPLICATION: return 0x5D;
+    case SDL_SCANCODE_PRINTSCREEN: return 0x2C;
+    case SDL_SCANCODE_SCROLLLOCK: return 0x91;
+    case SDL_SCANCODE_PAUSE: return 0x13;
+    case SDL_SCANCODE_NUMLOCKCLEAR: return 0x90;
+    case SDL_SCANCODE_KP_DIVIDE: return 0x6F;
+    case SDL_SCANCODE_KP_MULTIPLY: return 0x6A;
+    case SDL_SCANCODE_KP_MINUS: return 0x6D;
+    case SDL_SCANCODE_KP_PLUS: return 0x6B;
+    case SDL_SCANCODE_KP_ENTER: return 0x0D;
+    case SDL_SCANCODE_KP_PERIOD: return 0x6E;
+    case SDL_SCANCODE_KP_0: return 0x60; case SDL_SCANCODE_KP_1: return 0x61;
+    case SDL_SCANCODE_KP_2: return 0x62; case SDL_SCANCODE_KP_3: return 0x63;
+    case SDL_SCANCODE_KP_4: return 0x64; case SDL_SCANCODE_KP_5: return 0x65;
+    case SDL_SCANCODE_KP_6: return 0x66; case SDL_SCANCODE_KP_7: return 0x67;
+    case SDL_SCANCODE_KP_8: return 0x68; case SDL_SCANCODE_KP_9: return 0x69;
     }
     return 0;
 }
@@ -729,7 +783,17 @@ static int vk_from_scancode(int sc)
 static void key(const SDL_KeyboardEvent *k)
 {
     int vk = vk_from_scancode(k->scancode);
-    if (vk) w64_user32_key(vk, k->type == SDL_EVENT_KEY_DOWN);
+    if (!vk) {
+        static unsigned n;
+        if (n++ < 16) w64_log_error("[input] mouse-kb-v1 unmapped scancode=%d down=%d",
+                                    k->scancode, k->type == SDL_EVENT_KEY_DOWN);
+        return;
+    }
+    { static unsigned n;
+      if (n++ < 32) w64_log_error("[input] mouse-kb-v1 key vk=%#x scancode=%d down=%d repeat=%d",
+                                  vk, k->scancode, k->type == SDL_EVENT_KEY_DOWN,
+                                  k->repeat ? 1 : 0); }
+    w64_user32_key(vk, k->type == SDL_EVENT_KEY_DOWN);
 }
 
 static void mkdirs(const char *path)
@@ -1091,7 +1155,10 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
 
     for (;;) {
         SDL_Event e;
-        if (!SDL_WaitEvent(&e)) break;
+        /* mouse-kb-v1: 100 ms timeout so update_relative_mouse()
+         * sees guest cursor hide/clip changes that arrive with no
+         * SDL event; input latency is unchanged (events wake it). */
+        if (!SDL_WaitEventTimeout(&e, 100)) { update_relative_mouse(); continue; }
         switch (e.type) {
         case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP:
             key(&e.key);
