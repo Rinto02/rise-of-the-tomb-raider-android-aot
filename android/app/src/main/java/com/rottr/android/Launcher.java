@@ -324,7 +324,7 @@ public class Launcher extends Activity {
     private View padEditorRoot;
     private int confirmKeyDown, stickDir, lastNavDir;
     private long lastNavTime;
-    private IceRow presetBtn, lowramBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, cameraStickBtn, craftBtn, lowramAbBtn, swipeSensBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn, exportSavesBtn, exportSavesZipBtn, importSavesBtn;
+    private IceRow presetBtn, lowramBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, cameraStickBtn, craftBtn, aimToggleBtn, lowramAbBtn, swipeSensBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn, exportSavesBtn, exportSavesZipBtn, importSavesBtn;
     private IceRow gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn;
     private InputManager inputManager;
     private final InputManager.InputDeviceListener gamepadListener = new InputManager.InputDeviceListener() {
@@ -697,6 +697,13 @@ public class Launcher extends Activity {
             craftBtn.valueText = getString(craft ? R.string.hud_on : R.string.hud_off);
             craftBtn.valueSprite = craft ? "toggle_on" : "toggle_off";
         }
+        if (aimToggleBtn != null) {
+            boolean at = PadView.aimToggle(p);
+            aimToggleBtn.setText(getString(R.string.setting_aim_toggle,
+                    getString(at ? R.string.aim_tap : R.string.aim_hold)));
+            aimToggleBtn.valueText = getString(at ? R.string.aim_tap : R.string.aim_hold);
+            aimToggleBtn.valueSprite = at ? "toggle_on" : "toggle_off";
+        }
         if (padPopupBtn != null) {
             boolean popup = p.getBoolean(PREF_PAD_POPUP, true);
             padPopupBtn.setText(getString(R.string.setting_pad_popup, getString(popup ? R.string.hud_on : R.string.hud_off)));
@@ -725,7 +732,7 @@ public class Launcher extends Activity {
         // universal v2.0.0") in wide Noto overlapped the label. Live
         // launcher-font value + ellipsize in onDraw keeps it clear.
         drvBtn.liveValue = selCustom != null;
-        for (IceRow r : new IceRow[]{presetBtn, lowramBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, cameraStickBtn, craftBtn, lowramAbBtn, swipeSensBtn, padPopupBtn, drvBtn}) {
+        for (IceRow r : new IceRow[]{presetBtn, lowramBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, cameraStickBtn, craftBtn, aimToggleBtn, lowramAbBtn, swipeSensBtn, padPopupBtn, drvBtn}) {
             if (r != null) r.invalidate();
         }
         removeDrvBtn.setVisibility(selCustom != null ? View.VISIBLE : View.GONE);
@@ -2288,6 +2295,7 @@ public class Launcher extends Activity {
         // craft-rt-v1 (issue #27): default On; togglePref's default
         // must match PadView.showCraftButton's default (true).
         craftBtn = featureButton(0, v -> togglePref(PadView.PREF_SHOW_CRAFT, true));
+        aimToggleBtn = featureButton(0, v -> togglePref(PadView.PREF_AIM_TOGGLE, false)); // aim-toggle-v1 issue #36
         // Tap/A steps +10% (wraps) for pad users; touch drags the slider.
         swipeSensBtn = featureButton(0, v -> {
             int cur = PadView.swipeSensitivityPercent(getSharedPreferences(PREFS, MODE_PRIVATE));
@@ -2370,6 +2378,7 @@ public class Launcher extends Activity {
         setupRow(cameraStickBtn, "ic_touch", null, R.string.label_camera_stick, MODE_TOGGLE);
         // craft-rt-v1: no new sprites (CI pins 78); live label.
         setupRow(craftBtn, "ic_touch", null, R.string.label_craft_button, MODE_TOGGLE);
+        setupRow(aimToggleBtn, "ic_touch", null, R.string.label_aim_toggle, MODE_TOGGLE);
         setupRow(swipeSensBtn, "ic_touch", null, R.string.label_swipe_sensitivity, MODE_SLIDER);
         setupRow(gamepadBtn, "ic_pad2", "lbl_gamepad", R.string.label_gamepad, MODE_RIGHT);
         setupRow(padCustomizeBtn, "ic_wrench", "lbl_customize", 0, MODE_ARROW);
@@ -2424,6 +2433,7 @@ public class Launcher extends Activity {
         addFeature(pageControls, touchBtn, 96, 10);
         addFeature(pageControls, cameraStickBtn, 96, 10);
         addFeature(pageControls, craftBtn, 96, 10);
+        addFeature(pageControls, aimToggleBtn, 96, 10);
         addFeature(pageControls, swipeSensBtn, 96, 10);
         // Dynamic only: real connected pad name(s) or none, never a fake pad.
         addFeature(pageControls, gamepadBtn, 96, 10);
@@ -2514,13 +2524,14 @@ public class Launcher extends Activity {
         cyclers.put(padPopupBtn, d -> togglePref(PREF_PAD_POPUP, true));
         cyclers.put(cameraStickBtn, d -> togglePref(PadView.PREF_HIDE_CAMERA, false));
         cyclers.put(craftBtn, d -> togglePref(PadView.PREF_SHOW_CRAFT, true));
+        cyclers.put(aimToggleBtn, d -> togglePref(PadView.PREF_AIM_TOGGLE, false));
         cyclers.put(swipeSensBtn, this::cycleSwipeSensitivity);
 
         // Focus order, exactly the rows above. Disabled/hidden rows
         // (empty cache, no custom driver) are skipped live.
         pageButtons.add(new ArrayList<>(java.util.Arrays.asList(presetBtn, lowramBtn, lowramAbBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, drvBtn, hudBtn)));
         pageButtons.add(new ArrayList<>(java.util.Arrays.asList(
-                touchBtn, cameraStickBtn, craftBtn, swipeSensBtn, gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn)));
+                touchBtn, cameraStickBtn, craftBtn, aimToggleBtn, swipeSensBtn, gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn)));
         List<Button> optionRows = new ArrayList<>(java.util.Arrays.asList(
                 langBtn, importBtn, packBtn, importDrvBtn, removeDrvBtn));
         if (clearJitBtn != null) optionRows.add(clearJitBtn);

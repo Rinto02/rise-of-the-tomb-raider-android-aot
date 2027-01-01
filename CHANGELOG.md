@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.0 (2027-01-01)
+- All issue fixes on main: mouse/keyboard past touch overlay + relative look (#34), driver-guard + low-RAM render (#24), CRAFT RT button (#27), swipe sensitivity (#6/#7), save import/export, low-RAM options.
+- New: Aim Mode Hold/Tap Toggle in Controls (#36, default Hold; tap latches aim so 2-finger players can move camera), S.CRAFT (RB) button without aiming for special-arrow crafting (#37).
+- Loggers off by default (W64_LOG=1 opt-in only, DXVK log none); crash/fatal lines kept.
+- Not device-verified for the new buttons; install in place, do not uninstall (game data/saves).
+
 ## v0.2.0 (2026-12-15)
 - Real launcher graphics settings, actual-pixel resolutions, AA Off/FXAA/SMAA, Motion Blur/DOF switches, Win-FG x2 with measured real→screen HUD, real SGSR1/FSR1 spatial upscaling (no FSR2/FSR3/SGSR2/TAA claims), Language, external mouse, heavy-actions-only physical-pad rumble. Device-proven: 1560x720 FXAA SGSR1 Win-FG x2 on Adreno 825 / imported Turnip v27, shimmering very low, no crash. AOT only, no JIT during gameplay.
 

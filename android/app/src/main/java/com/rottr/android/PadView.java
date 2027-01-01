@@ -128,6 +128,13 @@ public class PadView extends View {
     // craft-rt-v1 (issue #27): standalone RT/CRAFT button in normal
     // gameplay, default shown; Controls can hide it.
     static final String PREF_SHOW_CRAFT = "show_craft_button";
+    // aim-toggle-v1 (issue #36): tap AIM latches LT + combat arc,
+    // tap again releases; default off = hold-to-aim unchanged.
+    static final String PREF_AIM_TOGGLE = "aim_toggle";
+    static boolean aimToggle(SharedPreferences p) {
+        try { return p.getBoolean(PREF_AIM_TOGGLE, false); }
+        catch (Exception e) { return false; }
+    }
 
     /** Saved craft-button choice; a corrupt/wrong-typed pref is shown. */
     static boolean showCraftButton(SharedPreferences p) {
@@ -162,7 +169,7 @@ public class PadView extends View {
         "move", "camera", "jump", "dodge", "interact", "aim", "melee",
         "instinct", "sprint", "fire", "reload", "special", "zoom",
         "nav", "heal", "map", "pause", "up", "down", "left", "right",
-        "confirm", "back", "chip", "craft", "weapon0", "weapon1", "weapon2",
+        "confirm", "back", "chip", "craft", "scraft", "weapon0", "weapon1", "weapon2",
         "weapon3", "play", "skip_movie",
     };
     // Editor tabs, in launcher button order.
@@ -187,7 +194,7 @@ public class PadView extends View {
             C_MELEE = 4, C_INSTINCT = 5, C_SPRINT = 6, C_FIRE = 7, C_RELOAD = 8,
             C_SPECIAL = 9, C_ZOOM = 10, C_NAV = 11, C_HEAL = 12, C_MAP = 13,
             C_PAUSE = 14, C_UP = 15, C_DOWN = 16, C_LEFT = 17, C_RIGHT = 18,
-            C_CONFIRM = 19, C_BACK = 20, C_SKIP = 21, C_CRAFT = 22;
+            C_CONFIRM = 19, C_BACK = 20, C_SKIP = 21, C_CRAFT = 22, C_SCRAFT = 23;
     private final Ctrl[] ctrls = {
         new Ctrl("jump", "JUMP", "jump", A, 0),
         new Ctrl("dodge", "DODGE", "dodge", B, 0),
@@ -212,7 +219,7 @@ public class PadView extends View {
         new Ctrl("back", "BACK", "back", B, 0x1B),        // + Esc
         new Ctrl("skip_movie", "SKIP", "skip", BACK, 0), // hold = game SKIP prompt
         new Ctrl("craft", "CRAFT", "craft", RT, 0), // craft-rt-v1: RT without AIM
-        new Ctrl("craft", "CRAFT", "craft", RT, 0), // craft-rt-v1: RT without AIM
+        new Ctrl("scraft", "S.CRAFT", "craft", RB, 0), // special-craft-rb-v1 (issue #37): RB without AIM
     };
     private static final String[] WEAPONS = {"BOW", "PISTOL", "SHOTGUN", "RIFLE"};
     private static final int[] WEAPON_BITS = {DPAD_UP, DPAD_DOWN, DPAD_LEFT, DPAD_RIGHT};
@@ -222,6 +229,7 @@ public class PadView extends View {
             text = new Paint(Paint.ANTI_ALIAS_FLAG),
             line = new Paint(Paint.ANTI_ALIAS_FLAG);
     private boolean editMode, firstTouchLogged, hiddenForGamepad, hideCameraStick, showCraft = true;
+    private boolean aimTogglePref, aimLatched; // aim-toggle-v1
     private boolean movieDetected; // skip-v2, main thread only
     private View mouseForwardTarget; // mouse-kb-v1: SDLSurface under this overlay
     private boolean mouseForwardLogged;
@@ -515,7 +523,8 @@ public class PadView extends View {
         return "touch-editor-v1 custom=" + (count > 0 ? 1 : 0) + " count=" + count
                 + " tabs=game,aim,weapon,nav swipe-look-v2 hide_camera=" + (hideCam ? 1 : 0)
                 + " swipe_sensitivity=" + swipeSensitivityPercent(p)
-                + " craft-rt-v1 show_craft=" + (showCraftButton(p) ? 1 : 0);
+                + " craft-rt-v1 show_craft=" + (showCraftButton(p) ? 1 : 0)
+                + " aim-toggle-v1=" + (aimToggle(p) ? 1 : 0) + " special-craft-rb-v1=1";
     }
 
     static void clearSavedPositions(SharedPreferences.Editor e) {
@@ -538,6 +547,7 @@ public class PadView extends View {
             scale = Math.max(0.80f, Math.min(1.20f, p.getInt(PREF_NATIVE_SCALE, 100) / 100f));
             hideCameraStick = p.getBoolean(PREF_HIDE_CAMERA, false);
             showCraft = showCraftButton(p);
+            aimTogglePref = aimToggle(p);
             swipeSensitivity = swipeSensitivityPercent(p) / 100f;
         } catch (Exception e) {
             Log.w("ROTTRRecomp", "[touch] touch-editor-v1 CORRUPT scale/opacity (" + e + "), fallback=defaults");
@@ -630,11 +640,8 @@ public class PadView extends View {
         // centre w-6.85u/h-3.35u, r 0.62u clears both, the weapon
         // chip (ends x=7.05u from the left) and every arc button.
         place(C_CRAFT,   w - u * 6.85f, h - u * 3.35f, u * 0.62f);
-        // craft-rt-v1: free space left of the camera stick (its left
-        // edge is w-5.40u) and below INSTINCT (bottom h-4.47u):
-        // centre w-6.85u/h-3.35u, r 0.62u clears both, the weapon
-        // chip (ends x=7.05u from the left) and every arc button.
-        place(C_CRAFT,   w - u * 6.85f, h - u * 3.35f, u * 0.62f);
+        // special-craft-rb-v1: RB above CRAFT, same column.
+        place(C_SCRAFT,  w - u * 6.85f, h - u * 1.95f, u * 0.62f);
         play.set(w / 2f - u * 1.45f, h - u * 1.55f, w / 2f + u * 1.45f, h - u * 0.55f);
         // Weapon chip beside the move stick; bar grows from the same spot.
         chip.set(u * 4.30f, moveCy - u * 0.52f, u * 7.05f, moveCy + u * 0.52f);
@@ -755,6 +762,7 @@ public class PadView extends View {
     }
 
     private boolean aiming() {
+        if (aimLatched) return true;
         for (int i = 0; i < owner.size(); i++) {
             Integer o = owner.valueAt(i);
             if (o != null && o == C_AIM) return true;
@@ -787,7 +795,7 @@ public class PadView extends View {
         // aiming); GAME/WEAPON editor tabs mirror that state. The
         // editor shows it even when hidden in game, so its position
         // can still be set before re-enabling it.
-        if (i == C_CRAFT) return editMode ? (editTab == EDIT_GAME || editTab == EDIT_WEAPON)
+        if (i == C_SCRAFT) return editMode ? (editTab == EDIT_GAME || editTab == EDIT_WEAPON)
                 : showCraft && state == STATE_GAME && !aiming();
         if (editMode) {
             // Each tab mirrors the real state below it, so what the
@@ -1188,7 +1196,7 @@ public class PadView extends View {
 
     private void setState(int s, String why) {
         if (state == s) return;
-        state = s; weaponOpen = false;
+        state = s; weaponOpen = false; aimLatched = false;
         handler.removeCallbacks(weaponTimeout);
         owner.clear(); emptyStart.clear(); lx = ly = rx = ry = 0; pulseBits = 0;
         log("state=" + (s == STATE_NAV ? "nav" : "game") + " (" + why + ")");
@@ -1205,6 +1213,7 @@ public class PadView extends View {
 
     public void clearInput(String why) {
         boolean was = held != 0 || owner.size() > 0;
+        aimLatched = false; // aim-toggle-v1: focus/cancel never sticks LT
         owner.clear(); emptyStart.clear(); lx = ly = rx = ry = 0; pulseBits = 0;
         weaponOpen = false;
         handler.removeCallbacks(weaponTimeout);
@@ -1376,12 +1385,18 @@ public class PadView extends View {
             } else if (h == C_AIM) {
                 weaponOpen = false;
                 handler.removeCallbacks(weaponTimeout);
-                pruneHidden();
-                log("aim held, combat shown");
+                if (aimTogglePref) {
+                    aimLatched = !aimLatched;
+                    pruneHidden();
+                    log("aim-toggle-v1 latched=" + (aimLatched ? 1 : 0));
+                } else {
+                    pruneHidden();
+                    log("aim held, combat shown");
+                }
             } else if (h == C_CRAFT) {
                 log("craft-rt-v1 craft held rt=255 lt=0");
-            } else if (h == C_CRAFT) {
-                log("craft-rt-v1 craft held rt=255 lt=0");
+            } else if (h == C_SCRAFT) {
+                log("special-craft-rb-v1 scraft held rb=1 lt=0");
             }
             moveSticks(e);
             recompute();
@@ -1406,7 +1421,7 @@ public class PadView extends View {
                 handler.removeCallbacks(swipeLiftClear);
                 handler.postDelayed(swipeLiftClear, 120);
             }
-            else if (h == C_AIM) { pruneHidden(); log("aim released, combat hidden"); }
+            else if (h == C_AIM) { if (!aimLatched) pruneHidden(); log("aim released latched=" + (aimLatched ? 1 : 0)); }
             else if (h <= OWN_WEAPON0 && h >= OWN_WEAPON0 - 3) {
                 weaponOpen = false; handler.removeCallbacks(weaponTimeout);
             } else if (h == OWN_PLAY) { setState(STATE_GAME, "PLAY"); return true; }
@@ -1497,6 +1512,7 @@ public class PadView extends View {
 
     private void recompute() {
         held = pulseBits; // sticks contribute axes only, never bits
+        if (aimLatched && state == STATE_GAME) held |= LT; // aim-toggle-v1
         boolean[] want = new boolean[256];
         for (int i = 0; i < owner.size(); i++) {
             Integer o = owner.valueAt(i);
