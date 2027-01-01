@@ -66,6 +66,7 @@ public class Launcher extends Activity {
     static final String PREF_DOF = "depth_of_field";      // gfx-clarity-v1, default off
     static final String PREF_PRESET = "gfx_preset"; // low | balanced | high
     static final String PREF_LOWRAM = "perf_lowram"; // auto | on | off, default auto (lowram-v1, issue #22)
+    static final String PREF_LOWRAM_AB = "perf_lowram_ab"; // checker-ab-v1 profile, issue #24
     static final String PREF_FPS = "fps_cap";      // 30 | 60 | 90 | 120
     static final String PREF_TOUCH = "touch_mode"; // legacy only, deleted: touch is always on
     static final String PREF_HUD = "hud_on";       // boolean, default on
@@ -120,6 +121,179 @@ public class Launcher extends Activity {
     static LowRam.State lowRam(android.content.Context ctx, SharedPreferences p) {
         return LowRam.decide(lowRamMode(p), totalRamBytes(ctx));
     }
+    static String lowRamAb(SharedPreferences p) {
+        return LowRam.normalizeAb(p.getString(PREF_LOWRAM_AB, LowRam.AB_VRAM2048));
+    }
+    /* driver-guard-v1 (issue #24): a custom driver that crashes
+     * before the first Present (reporter: turnip_mrpurple_T30-toasted
+     * dies at "AOT ready, starting game...", 0 FPS) used to stay
+     * selected forever, so every launch crashed the same way and the
+     * native System fallback still ran the DXVK 3.2.1 backend that a
+     * custom selection picks. Now startGame writes this marker
+     * (driver id + name) before launching custom; RottrActivity
+     * deletes it on the first Present. If it is still there at the
+     * next startGame for the same driver, that launch never
+     * presented: restore Auto (bundled Turnip + DXVK 1.9 on Adreno
+     * 6xx, the proven boot path), say so, and launch that instead.
+     * Re-selecting the driver retries it with a fresh marker. A
+     * force-stop during loading also trips the guard once; the
+     * status line names the retry. Gameplay crashes after the
+     * first frame are out of scope and never trip it. */
+    static final String DRIVER_GUARD_MARKER = ".custom_driver_pending";
+    static String readDriverGuardMarker(File userDir) {
+        try {
+            File f = new File(userDir, DRIVER_GUARD_MARKER);
+            if (!f.isFile()) return "";
+            try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+                byte[] b = new byte[(int) Math.min(f.length(), 512)];
+                int n = in.read(b);
+                return n > 0 ? new String(b, 0, n, StandardCharsets.UTF_8).trim() : "";
+            }
+        } catch (Throwable t) { return ""; }
+    }
+    static void writeDriverGuardMarker(File userDir, String id, String name) {
+        try {
+            userDir.mkdirs();
+            try (FileOutputStream os = new FileOutputStream(
+                    new File(userDir, DRIVER_GUARD_MARKER))) {
+                // driver-guard-v2: launch time lets the visible-launcher
+                // check match this launch against ApplicationExitInfo.
+                os.write((id + "\n" + name + "\n" + System.currentTimeMillis()
+                        + "\n").getBytes(StandardCharsets.UTF_8));
+                os.flush();
+                try { os.getFD().sync(); } catch (Throwable ignored) { }
+            }
+        } catch (Throwable ignored) { }
+    }
+    /* crash-diag-v1 (issue #24 escape/collapse crash): the native
+     * [CRASH] handler cannot see an LMK/OOM SIGKILL, a guest exit or
+     * a Java crash. ApplicationExitInfo (API 30+) records why the
+     * :game process last died, with PSS/RSS -- that is the missing
+     * evidence. Read-only, never throws. */
+    static String exitInfoSummary(android.content.Context ctx) {
+        if (Build.VERSION.SDK_INT < 30) return "crash-diag-v1 exit-info=unavailable-api" + Build.VERSION.SDK_INT;
+        try {
+            android.app.ActivityManager am = (android.app.ActivityManager)
+                    ctx.getSystemService(android.content.Context.ACTIVITY_SERVICE);
+            if (am == null) return "crash-diag-v1 exit-info=no-am";
+            StringBuilder sb = new StringBuilder("crash-diag-v1 exit-info");
+            int shown = 0;
+            for (android.app.ApplicationExitInfo e :
+                    am.getHistoricalProcessExitReasons(ctx.getPackageName(), 0, 8)) {
+                if (!e.getProcessName().endsWith(":game")) continue;
+                sb.append(" [reason=").append(e.getReason())
+                  .append(" status=").append(e.getStatus())
+                  .append(" pss-kb=").append(e.getPss())
+                  .append(" rss-kb=").append(e.getRss())
+                  .append(" ts=").append(e.getTimestamp())
+                  .append(" desc=").append(String.valueOf(e.getDescription())
+                          .replace('\n', ' ')).append(']');
+                if (++shown >= 3) break;
+            }
+            if (shown == 0) sb.append(" none-for-game-process");
+            return sb.toString();
+        } catch (Throwable th) {
+            return "crash-diag-v1 exit-info=error:" + th.getClass().getSimpleName();
+        }
+    }
+    /* driver-guard-v2 (issue #24): CI #80 only checked the marker in
+     * startGame, so after a custom-driver crash the launcher still
+     * showed the custom driver, no status was visible (the fallback
+     * status was set and immediately covered by the Auto launch),
+     * and exporting the log before pressing Play again showed no
+     * fallback evidence at all. Now, when the launcher becomes
+     * visible, a leftover marker matched to a recorded :game crash/
+     * kill exit at/after the marker time restores Auto immediately
+     * with a visible status. No matching exit record (API < 30, or
+     * the game may still be loading) keeps the startGame fallback. */
+    private void checkDriverGuardVisible(String where) {
+        try {
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
+            if (cd == null) {
+                // driver-guard-v3 (issue #24 CI #81 result): the
+                // reporter had driver=auto in Launcher Settings yet
+                // the exported log still carried the custom driver's
+                // pending-marker. v2 returned here without clearing
+                // it, and cycleDriver only cleared the marker when
+                // cycling ONTO that custom driver -- so selecting
+                // Auto left the stale marker (and the old session's
+                // custom-driver lines) looking like Auto still loaded
+                // it. A marker is only meaningful while that custom
+                // driver is selected: clear it, and normalize a
+                // stale custom:<id> pref (driver removed/missing,
+                // label already showed Auto) back to auto so the
+                // launch extra can never carry it natively.
+                String mode = p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto");
+                String stale = readDriverGuardMarker(userDir(this));
+                if (!stale.isEmpty() || mode.startsWith("custom:")) {
+                    clearDriverGuardMarker(userDir(this));
+                    if (mode.startsWith("custom:")) {
+                        p.edit().putString(VulkanDriverManager.PREF_DRIVER_MODE, "auto").commit();
+                        updateSettingButtons();
+                    }
+                    g925Stage(userDir(this), "driver-guard-v3",
+                            "cleared=1 reason=stale-marker-driver-not-custom where=" + where
+                            + " driver-mode-before=" + mode
+                            + " pending-marker=" + (stale.isEmpty() ? "none"
+                                    : stale.replace('\n', '/')));
+                }
+                return;
+            }
+            String[] lines = readDriverGuardMarker(userDir(this)).split("\n");
+            if (lines.length == 0 || !cd.id.equals(lines[0].trim())) return;
+            long markerTs = 0;
+            if (lines.length >= 3) {
+                try { markerTs = Long.parseLong(lines[2].trim()); } catch (Throwable ignored) { }
+            }
+            int reason = -1;
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.app.ActivityManager am = (android.app.ActivityManager)
+                        getSystemService(android.content.Context.ACTIVITY_SERVICE);
+                if (am != null) {
+                    for (android.app.ApplicationExitInfo e :
+                            am.getHistoricalProcessExitReasons(getPackageName(), 0, 8)) {
+                        if (!e.getProcessName().endsWith(":game")) continue;
+                        if (markerTs > 0 && e.getTimestamp() < markerTs - 5000) continue;
+                        int r = e.getReason();
+                        // driver-guard-v3: reporter's custom-driver
+                        // crashes were recorded reason=1 (EXIT_SELF)
+                        // status=139/134 (128+SIGSEGV/SIGABRT), which
+                        // v2 did not match, so Auto was never restored
+                        // visibly. A signal-status self exit at/after
+                        // the marker is the same crash evidence.
+                        if ((r == android.app.ApplicationExitInfo.REASON_EXIT_SELF
+                                && e.getStatus() >= 128)
+                                || r == android.app.ApplicationExitInfo.REASON_CRASH
+                                || r == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE
+                                || r == android.app.ApplicationExitInfo.REASON_SIGNALED
+                                || r == android.app.ApplicationExitInfo.REASON_LOW_MEMORY
+                                || r == android.app.ApplicationExitInfo.REASON_ANR
+                                || r == android.app.ApplicationExitInfo.REASON_INITIALIZATION_FAILURE) {
+                            reason = r; break;
+                        }
+                    }
+                }
+            }
+            if (reason < 0) {
+                g925Stage(userDir(this), "driver-guard-v2",
+                        "pending=1 where=" + where + " name=" + cd.name
+                        + " exit-match=none fallback=on-next-play");
+                return;
+            }
+            clearDriverGuardMarker(userDir(this));
+            p.edit().putString(VulkanDriverManager.PREF_DRIVER_MODE, "auto").commit();
+            g925Stage(userDir(this), "driver-guard-v3",
+                    "fallback=auto reason=custom-exit-" + reason
+                    + " where=" + where + " name=" + cd.name);
+            updateSettingButtons();
+            showStatus(getString(R.string.drv_guard_fallback, cd.name));
+        } catch (Throwable ignored) { }
+    }
+    static void clearDriverGuardMarker(File userDir) {
+        try { new File(userDir, DRIVER_GUARD_MARKER).delete(); }
+        catch (Throwable ignored) { }
+    }
     // core-only-v1: ZeroFG, graphics-compression and perf switches removed (2026-12-14).
     private TextView status, helpView, locationView, panelTitle, menuHint;
     private View footerHints, menuPanel;
@@ -150,7 +324,7 @@ public class Launcher extends Activity {
     private View padEditorRoot;
     private int confirmKeyDown, stickDir, lastNavDir;
     private long lastNavTime;
-    private IceRow presetBtn, lowramBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, cameraStickBtn, craftBtn, swipeSensBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn, exportSavesBtn, exportSavesZipBtn, importSavesBtn;
+    private IceRow presetBtn, lowramBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, cameraStickBtn, craftBtn, lowramAbBtn, swipeSensBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn, exportSavesBtn, exportSavesZipBtn, importSavesBtn;
     private IceRow gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn;
     private InputManager inputManager;
     private final InputManager.InputDeviceListener gamepadListener = new InputManager.InputDeviceListener() {
@@ -400,14 +574,33 @@ public class Launcher extends Activity {
             lowramBtn.valueSprite = null;
             lowramBtn.liveValue = true;
         }
+        int[] panel = panelSize(this);
+        LowRam.State lrUi = lowRam(this, p);
+        if (lowramAbBtn != null) {
+            // checker-ab-v1 + lowram-render-v2: inert unless Ultra-Low
+            // RAM is effective; the value names the profile, what it
+            // changes, and the actual render pixels on this panel.
+            String ab = lowRamAb(p);
+            int[] abRs = RenderRes.renderSize(LowRam.abResMode(ab), panel[0], panel[1]);
+            String abLabel = ab + " \u00b7 " + abRs[0] + "\u00d7" + abRs[1]
+                    + (lrUi.effective ? "" : " (inert)");
+            lowramAbBtn.setText(getString(R.string.setting_lowram_ab, abLabel));
+            lowramAbBtn.valueText = abLabel;
+            lowramAbBtn.valueSprite = null;
+            lowramAbBtn.liveValue = true;
+        }
 
         // Actual render pixels for this panel, from the same RenderRes
         // the game launches with. No fictional "720p" for 1280x592.
-        int[] panel = panelSize(this);
-        String res = currentResMode(p);
+        // lowram-render-v2: while Ultra-Low RAM is effective the
+        // overlay size is what launches, so show that -- CI #80
+        // showed the saved 960x416 floor while 768x336 ran, which
+        // hid the lower profiles from the reporter (issue #24).
+        String res = lrUi.effective ? LowRam.abResMode(lowRamAb(p)) : currentResMode(p);
         int[] rs = RenderRes.renderSize(res, panel[0], panel[1]);
         String resLabel = ("native".equals(res) ? getString(R.string.res_native) + " " : "")
-                + rs[0] + "\u00d7" + rs[1];
+                + rs[0] + "\u00d7" + rs[1]
+                + (lrUi.effective ? " (Ultra-Low RAM)" : "");
         resBtn.setText(getString(R.string.setting_res, resLabel));
         resBtn.valueText = resLabel;
         resBtn.valueSprite = null;
@@ -532,7 +725,7 @@ public class Launcher extends Activity {
         // universal v2.0.0") in wide Noto overlapped the label. Live
         // launcher-font value + ellipsize in onDraw keeps it clear.
         drvBtn.liveValue = selCustom != null;
-        for (IceRow r : new IceRow[]{presetBtn, lowramBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, cameraStickBtn, craftBtn, swipeSensBtn, padPopupBtn, drvBtn}) {
+        for (IceRow r : new IceRow[]{presetBtn, lowramBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, cameraStickBtn, craftBtn, lowramAbBtn, swipeSensBtn, padPopupBtn, drvBtn}) {
             if (r != null) r.invalidate();
         }
         removeDrvBtn.setVisibility(selCustom != null ? View.VISIBLE : View.GONE);
@@ -572,6 +765,19 @@ public class Launcher extends Activity {
 
     private void cycleLowRam(int dir) {
         cycleStringPref(PREF_LOWRAM, "auto", new String[]{"auto", "on", "off"}, dir);
+    }
+
+    private void cycleLowRamAb(int dir) {
+        cycleStringPref(PREF_LOWRAM_AB, LowRam.AB_VRAM2048, LowRam.AB_PROFILES, dir);
+        SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+        String ab = lowRamAb(p);
+        int[] panel = panelSize(this);
+        int[] rs = RenderRes.renderSize(LowRam.abResMode(ab), panel[0], panel[1]);
+        showStatus(ab + ": " + LowRam.abDescription(ab) + ", render "
+                + rs[0] + "\u00d7" + rs[1]
+                + (lowRam(this, p).effective
+                        ? " (applies next launch; saved Resolution untouched)"
+                        : " (inert until Ultra-Low RAM is On/Auto-effective)"));
     }
 
     private void cycleRes(int dir) {
@@ -647,6 +853,29 @@ public class Launcher extends Activity {
         int idx = modes.indexOf(p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto"));
         String next = modes.get(idx < 0 ? 0 : Math.floorMod(idx + dir, modes.size()));
         p.edit().putString(VulkanDriverManager.PREF_DRIVER_MODE, next).apply();
+        // driver-guard-v3 (issue #24): selecting Auto/Turnip/System
+        // must actually retire a custom driver's pending marker;
+        // v2 only cleared it when cycling onto that custom driver,
+        // so driver=auto still exported the stale custom marker.
+        if (!next.startsWith("custom:")) {
+            String pending = readDriverGuardMarker(userDir(this));
+            if (!pending.isEmpty()) {
+                clearDriverGuardMarker(userDir(this));
+                g925Stage(userDir(this), "driver-guard-v3",
+                        "cleared=1 reason=selected-" + next
+                        + " pending-marker=" + pending.replace('\n', '/'));
+            }
+        }
+        // driver-guard-v2: deliberately cycling onto a custom driver
+        // is an explicit retry, so a stale pending marker for it
+        // must not eat the next Play press.
+        if (next.startsWith("custom:")) {
+            String pending = readDriverGuardMarker(userDir(this));
+            if (next.substring(7).equals(pending.split("\n")[0].trim())) {
+                clearDriverGuardMarker(userDir(this));
+                g925Stage(userDir(this), "driver-guard-v2", "retry-reselected=1");
+            }
+        }
         updateSettingButtons();
     }
 
@@ -718,7 +947,8 @@ public class Launcher extends Activity {
         // this line names the launch overlay that will actually run.
         LowRam.State diagLr = lowRam(this, p);
         long diagRam = totalRamBytes(this);
-        int[] diagLrRs = RenderRes.renderSize(LowRam.RES_MODE, diagPanel[0], diagPanel[1]);
+        String diagAb = lowRamAb(p);
+        int[] diagLrRs = RenderRes.renderSize(LowRam.abResMode(diagAb), diagPanel[0], diagPanel[1]);
         sb.append("[lowram-v1] lowram=").append(diagLr.mode)
           .append(" effective=").append(diagLr.effective ? 1 : 0)
           .append(" reason=").append(diagLr.reason)
@@ -726,12 +956,14 @@ public class Launcher extends Activity {
                   ? String.format(Locale.ROOT, "%.1fGiB", diagRam / (double) LowRam.GIB)
                   : "unknown");
         if (diagLr.effective) {
-            sb.append(" preset=lowram-column res=").append(LowRam.RES_MODE)
+            sb.append(" preset=lowram-column checker-ab-v1 lowram-render-v2 ab=").append(diagAb)
+              .append(" ab-desc=\"").append(LowRam.abDescription(diagAb)).append("\"")
+              .append(" res=").append(LowRam.abResMode(diagAb))
               .append(" render=").append(diagLrRs[0]).append('x').append(diagLrRs[1])
               .append(" aa=off motionblur=0 dof=0 cap=").append(LowRam.FPS_CAP)
               .append(" winfg=off upscale=")
               .append(diagPanel[0] <= 1920 ? "sgsr1" : "off")
-              .append(" maxDeviceMemory=").append(LowRam.MAX_DEVICE_MEMORY_MB)
+              .append(" maxDeviceMemory=").append(LowRam.abMaxDeviceMemoryMb(diagAb))
               .append(" compiler-threads=").append(LowRam.COMPILER_THREADS)
               .append(" maxFrameLatency=").append(LowRam.MAX_FRAME_LATENCY)
               .append(" chunk-mb=").append(LowRam.CHUNK_MB)
@@ -743,6 +975,11 @@ public class Launcher extends Activity {
         if (cd != null) {
             sb.append("Custom Vulkan Driver: ").append(cd.name).append(" (").append(cd.dirPath).append('/').append(cd.libName).append(")\n");
         }
+        sb.append(exitInfoSummary(this)).append('\n');
+        String guardPending = readDriverGuardMarker(userDir(this));
+        sb.append("driver-guard-v3 pending-marker=")
+          .append(guardPending.isEmpty() ? "none" : guardPending.replace('\n', '/'))
+          .append('\n');
         String lastDiag = readSmallFile(new File(userDir(this), "last_diag.txt"));
         if (!lastDiag.isEmpty()) {
             sb.append(lastDiag).append('\n');
@@ -2022,6 +2259,7 @@ public class Launcher extends Activity {
         packBtn = featureButton(R.string.btn_import_pack, v -> pickPack());
         presetBtn = featureButton(0, v -> cyclePreset(1));
         lowramBtn = featureButton(0, v -> cycleLowRam(1));
+        lowramAbBtn = featureButton(0, v -> cycleLowRamAb(1));
         resBtn = featureButton(0, v -> cycleRes(1));
         aaBtn = featureButton(0, v -> cycleAa(1));
         motionBlurBtn = featureButton(0, v -> togglePref(PREF_MOTION_BLUR, false));
@@ -2039,6 +2277,7 @@ public class Launcher extends Activity {
             VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
             if (cd != null) {
                 VulkanDriverManager.remove(this, cd.id);
+                clearDriverGuardMarker(userDir(this)); // driver-guard-v3
                 p.edit().putString(VulkanDriverManager.PREF_DRIVER_MODE, "auto").apply();
                 updateSettingButtons();
                 showStatus(R.string.drv_removed);
@@ -2109,6 +2348,8 @@ public class Launcher extends Activity {
         setupRow(presetBtn, "ic_gear", "lbl_preset", R.string.label_preset, MODE_CHEV);
         // lowram-v1: no new sprites (CI pins 78); live label like AA.
         setupRow(lowramBtn, "ic_sliders", null, R.string.label_lowram, MODE_CHEV);
+        // checker-ab-v1: no new sprites; live label like lowram.
+        setupRow(lowramAbBtn, "ic_sliders", null, R.string.label_lowram_ab, MODE_CHEV);
         setupRow(resBtn, "ic_monitor", "lbl_resolution", R.string.label_resolution, MODE_CHEV);
         // gfx-clarity-v1: no new sprites (CI pins 78); existing icons,
         // live launcher-font labels.
@@ -2166,6 +2407,7 @@ public class Launcher extends Activity {
         // scrolls the cursor on screen); 96 px rows like Controls.
         addFeature(pageGfx, presetBtn, 96, 10);
         addFeature(pageGfx, lowramBtn, 96, 10);
+        addFeature(pageGfx, lowramAbBtn, 96, 10);
         addFeature(pageGfx, resBtn, 96, 10);
         addFeature(pageGfx, aaBtn, 96, 10);
         addFeature(pageGfx, motionBlurBtn, 96, 10);
@@ -2257,6 +2499,7 @@ public class Launcher extends Activity {
         // forward, exactly as the old buttons behaved.
         cyclers.put(presetBtn, this::cyclePreset);
         cyclers.put(lowramBtn, this::cycleLowRam);
+        cyclers.put(lowramAbBtn, this::cycleLowRamAb);
         cyclers.put(resBtn, this::cycleRes);
         cyclers.put(aaBtn, this::cycleAa);
         cyclers.put(motionBlurBtn, d -> togglePref(PREF_MOTION_BLUR, false));
@@ -2275,7 +2518,7 @@ public class Launcher extends Activity {
 
         // Focus order, exactly the rows above. Disabled/hidden rows
         // (empty cache, no custom driver) are skipped live.
-        pageButtons.add(new ArrayList<>(java.util.Arrays.asList(presetBtn, lowramBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, drvBtn, hudBtn)));
+        pageButtons.add(new ArrayList<>(java.util.Arrays.asList(presetBtn, lowramBtn, lowramAbBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, drvBtn, hudBtn)));
         pageButtons.add(new ArrayList<>(java.util.Arrays.asList(
                 touchBtn, cameraStickBtn, craftBtn, swipeSensBtn, gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn)));
         List<Button> optionRows = new ArrayList<>(java.util.Arrays.asList(
@@ -2444,6 +2687,7 @@ public class Launcher extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        if (play != null) checkDriverGuardVisible("launcher-resume");
         updateJitCacheButton();
         updateSettingButtons();
         if (play != null && importer == null) refresh();
@@ -2599,7 +2843,9 @@ public class Launcher extends Activity {
         i.putExtra("perf_lowram", lr.mode);
         i.putExtra("perf_lowram_effective", lr.effective);
         i.putExtra("perf_lowram_reason", lr.reason);
-        i.putExtra("res_mode", lr.effective ? LowRam.RES_MODE : currentResMode(p));
+        String lrAb = lowRamAb(p); // checker-ab-v1 (issue #24)
+        i.putExtra("perf_lowram_ab", lrAb);
+        i.putExtra("res_mode", lr.effective ? LowRam.abResMode(lrAb) : currentResMode(p));
         i.putExtra("aa_mode", lr.effective ? "off" : aaMode(p));
         i.putExtra("motion_blur", !lr.effective && p.getBoolean(PREF_MOTION_BLUR, false));
         i.putExtra("depth_of_field", !lr.effective && p.getBoolean(PREF_DOF, false));
@@ -2614,6 +2860,45 @@ public class Launcher extends Activity {
         i.putExtra("pad_popup", p.getBoolean(PREF_PAD_POPUP, true));
         i.putExtra("hud_on", p.getBoolean(PREF_HUD, true));
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
+        if (cd == null) {
+            // driver-guard-v3 (issue #24): Auto/Turnip/System launch
+            // must not carry a stale custom pending marker into the
+            // log, and a stale custom:<id> pref (missing driver)
+            // must never reach RottrActivity/native as the mode.
+            String mode = p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto");
+            String stale = readDriverGuardMarker(userDir(this));
+            if (!stale.isEmpty() || mode.startsWith("custom:")) {
+                clearDriverGuardMarker(userDir(this));
+                if (mode.startsWith("custom:")) {
+                    p.edit().putString(VulkanDriverManager.PREF_DRIVER_MODE, "auto").commit();
+                    updateSettingButtons();
+                }
+                g925Stage(userDir(this), "driver-guard-v3",
+                        "cleared=1 reason=start-game-driver-not-custom"
+                        + " driver-mode-before=" + mode
+                        + " pending-marker=" + (stale.isEmpty() ? "none"
+                                : stale.replace('\n', '/')));
+            }
+        }
+        // driver-guard-v1 (issue #24): a leftover marker for this
+        // exact driver means its last launch never presented.
+        if (cd != null) {
+            String pending = readDriverGuardMarker(userDir(this));
+            String pendingId = pending.split("\n")[0].trim();
+            if (cd.id.equals(pendingId)) {
+                clearDriverGuardMarker(userDir(this));
+                p.edit().putString(VulkanDriverManager.PREF_DRIVER_MODE, "auto").commit();
+                g925Stage(userDir(this), "driver-guard-v2",
+                        "fallback=auto reason=custom-no-sustained-present where=start-game name=" + cd.name);
+                showStatus(getString(R.string.drv_guard_fallback, cd.name));
+                updateSettingButtons();
+                cd = null;
+            } else {
+                writeDriverGuardMarker(userDir(this), cd.id, cd.name);
+                g925Stage(userDir(this), "driver-guard-v2",
+                        "armed=1 clear-after-presents=240 name=" + cd.name);
+            }
+        }
         if (cd != null) {
             i.putExtra("vk_driver", "custom");
             i.putExtra("vk_dir", cd.dirPath);
@@ -2626,6 +2911,12 @@ public class Launcher extends Activity {
                 "res=" + p.getString(PREF_RES, defaultRes())
                 + " preset=" + p.getString(PREF_PRESET, defaultPreset())
                 + " lowram=" + lr.mode + "/" + (lr.effective ? 1 : 0) + "/" + lr.reason
+                + " checker-ab-v1 lowram-render-v3 ab=" + lrAb
+                + " render=" + RenderRes.renderSize(
+                        lr.effective ? LowRam.abResMode(lrAb) : currentResMode(p),
+                        lrPanel[0], lrPanel[1])[0] + "x" + RenderRes.renderSize(
+                        lr.effective ? LowRam.abResMode(lrAb) : currentResMode(p),
+                        lrPanel[0], lrPanel[1])[1]
                 + " fps=" + p.getInt(PREF_FPS, defaultFps())
                 + " driver=" + (cd != null ? "custom name=" + cd.name
                         : p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto")));
