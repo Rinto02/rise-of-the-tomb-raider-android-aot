@@ -124,6 +124,33 @@ void rottr_apply_gfx_preset(const char *preset, int sw, int sh)
         { "VignetteBlur",           { 0, 0, 0, 0 } },
     };
     int col = lowram ? 0 : low ? 1 : high ? 3 : 2;
+    /* mali-safe-v1 (issue #28, reporter branch): on PanVK the Balanced
+     * benchmark reached ~1000 presents at ~6 FPS then the process was
+     * gone with no in-process exit line (Android/driver kill likely;
+     * exact trigger unproven), while Low at the same 1280x592 ran
+     * 2882 presents to a clean exit(0). Single-variable test: keep
+     * every Balanced value (textures High, 16x filtering, LOD 2,
+     * shadows 2, soft shadows, foliage) and turn OFF only the three
+     * effects PanVK is least likely to handle -- Tessellation,
+     * ScreenSpaceReflections, TressFX. Detection is the ROTTR_PANVK
+     * env android_main sets from the loaded driver summary before
+     * this preset runs, or a PanVK/Mali custom-driver name. Adreno/
+     * Turnip and Low/lowram columns are untouched. The marker below
+     * carries mali-safe-v1 so a phone that already applied plain
+     * Balanced reapplies this column instead of keeping tess/ssr/
+     * tressfx=1 in the registry. Not a proven fix until the reporter
+     * device completes the benchmark. */
+    const char *panvk = getenv("ROTTR_PANVK");
+    const char *drv_name = getenv("ROTTR_VK_DRIVER_NAME");
+    int mali_safe = !lowram && !low &&
+        ((panvk && !strcmp(panvk, "1")) ||
+         (drv_name && (strcasestr(drv_name, "panvk") ||
+                       strcasestr(drv_name, "mali"))));
+    if (mali_safe) {
+        t[6].v[col] = 0; /* Tessellation */
+        t[7].v[col] = 0; /* ScreenSpaceReflections */
+        t[8].v[col] = 0; /* TressFX */
+    }
     /* checker-ab-v1 (issue #24): single-variable profiles on top
      * of the lowram column. filt2x raises TextureFiltering
      * Trilinear(0) -> 2x(1) (menu range proven above); texmed
@@ -137,9 +164,10 @@ void rottr_apply_gfx_preset(const char *preset, int sw, int sh)
     if (lowram && !strcmp(ab, "vram2048-texmed")) t[0].v[0] = 1;
     char marker[1400], want[64], have[64] = "";
     snprintf(marker, sizeof marker, "%s/.gfx_real_v1", w64_userdir);
-    snprintf(want, sizeof want, "gfx-real-v1:%s%s%s\n", preset,
+    snprintf(want, sizeof want, "gfx-real-v1:%s%s%s%s\n", preset,
              lowram ? ":lowram-v1:checker-ab-v1:" : "",
-             lowram ? ab : "");
+             lowram ? ab : "",
+             mali_safe ? ":mali-safe-v1" : "");
     FILE *mf = fopen(marker, "rb");
     if (mf) { size_t n = fread(have, 1, sizeof have - 1, mf); have[n] = 0; fclose(mf); }
     int applied = strcmp(have, want) != 0;
@@ -183,11 +211,15 @@ void rottr_apply_gfx_preset(const char *preset, int sw, int sh)
     char stale[1500];
     snprintf(stale, sizeof stale, "%s/game_overlay/rottr_config.ini", w64_userdir); unlink(stale);
     snprintf(stale, sizeof stale, "%s/.cfg_rottr_v9", w64_userdir); unlink(stale);
-    w64_log_error("[gfx] gfx-real-v1 preset=%s applied=%d gfx-clarity-v1 clarity_applied=%d aa=%s motionblur=%u dof=%u ssaa=0 render=%dx%d tex=%u filt=%u lod=%u shadow=%u soft=%u foliage=%u tess=%u grain=0 vignette=0 resmod=1000 lowram-v1 lowram=%d column=%s checker-ab-v1 ab=%s",
+    /* mali-safe-v1: always emit this one sparse line on the reporter
+     * branch so the exported log proves tess/ssr/tressfx actually
+     * applied as 0 even with release loggers off. */
+    w64_log_always("[gfx] gfx-real-v1 preset=%s applied=%d gfx-clarity-v1 clarity_applied=%d aa=%s motionblur=%u dof=%u ssaa=0 render=%dx%d tex=%u filt=%u lod=%u shadow=%u soft=%u foliage=%u tess=%u ssr=%u tressfx=%u grain=0 vignette=0 resmod=1000 lowram-v1 lowram=%d column=%s checker-ab-v1 ab=%s mali-safe-v1 mali_safe=%d",
                    preset, applied, clarity_applied, aa, mb, dof, sw, sh,
                    t[0].v[col], t[1].v[col], t[2].v[col], t[3].v[col],
-                   t[4].v[col], t[5].v[col], t[6].v[col],
-                   lowram, lowram ? "lowram" : preset, ab);
+                   t[4].v[col], t[5].v[col], t[6].v[col], t[7].v[col],
+                   t[8].v[col],
+                   lowram, lowram ? "lowram" : preset, ab, mali_safe);
 }
 
 static void ret_zero_(CPU *c) { RET(0); }
