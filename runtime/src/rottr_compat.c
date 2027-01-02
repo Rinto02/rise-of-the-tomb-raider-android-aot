@@ -147,6 +147,16 @@ void rottr_apply_gfx_preset(const char *preset, int sw, int sh)
          (drv_name && (strcasestr(drv_name, "panvk") ||
                        strcasestr(drv_name, "mali"))));
     if (mali_safe) {
+        /* mali-safe-v2 (issue #28): CI #93 proved tess/ssr/tressfx=0
+         * applied, yet Android O-KILLed the process at RSS ~5.0 GB
+         * (reason=13 o-kill(109)) before the benchmark -- memory
+         * pressure, not the three effects. Next single variable vs
+         * CI #93: Balanced TextureQuality High(2) -> Medium(1).
+         * Filtering 16x, LOD 2, shadows 2 stay Balanced; High preset
+         * texture untouched. Marker bumps to v2 so a phone that
+         * already applied v1 reapplies tex=1 instead of keeping
+         * tex=2 in the registry. */
+        if (col == 2) t[0].v[col] = 1; /* TextureQuality Medium, Balanced only */
         t[6].v[col] = 0; /* Tessellation */
         t[7].v[col] = 0; /* ScreenSpaceReflections */
         t[8].v[col] = 0; /* TressFX */
@@ -167,7 +177,7 @@ void rottr_apply_gfx_preset(const char *preset, int sw, int sh)
     snprintf(want, sizeof want, "gfx-real-v1:%s%s%s%s\n", preset,
              lowram ? ":lowram-v1:checker-ab-v1:" : "",
              lowram ? ab : "",
-             mali_safe ? ":mali-safe-v1" : "");
+             mali_safe ? ":mali-safe-v2" : "");
     FILE *mf = fopen(marker, "rb");
     if (mf) { size_t n = fread(have, 1, sizeof have - 1, mf); have[n] = 0; fclose(mf); }
     int applied = strcmp(have, want) != 0;
@@ -214,7 +224,7 @@ void rottr_apply_gfx_preset(const char *preset, int sw, int sh)
     /* mali-safe-v1: always emit this one sparse line on the reporter
      * branch so the exported log proves tess/ssr/tressfx actually
      * applied as 0 even with release loggers off. */
-    w64_log_always("[gfx] gfx-real-v1 preset=%s applied=%d gfx-clarity-v1 clarity_applied=%d aa=%s motionblur=%u dof=%u ssaa=0 render=%dx%d tex=%u filt=%u lod=%u shadow=%u soft=%u foliage=%u tess=%u ssr=%u tressfx=%u grain=0 vignette=0 resmod=1000 lowram-v1 lowram=%d column=%s checker-ab-v1 ab=%s mali-safe-v1 mali_safe=%d",
+    w64_log_always("[gfx] gfx-real-v1 preset=%s applied=%d gfx-clarity-v1 clarity_applied=%d aa=%s motionblur=%u dof=%u ssaa=0 render=%dx%d tex=%u filt=%u lod=%u shadow=%u soft=%u foliage=%u tess=%u ssr=%u tressfx=%u grain=0 vignette=0 resmod=1000 lowram-v1 lowram=%d column=%s checker-ab-v1 ab=%s mali-safe-v2 mali_safe=%d",
                    preset, applied, clarity_applied, aa, mb, dof, sw, sh,
                    t[0].v[col], t[1].v[col], t[2].v[col], t[3].v[col],
                    t[4].v[col], t[5].v[col], t[6].v[col], t[7].v[col],
